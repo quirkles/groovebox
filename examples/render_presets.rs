@@ -5,8 +5,9 @@
 use std::path::{Path, PathBuf};
 
 use groovebox::audio::drums::{DrumTrack, kits};
+use groovebox::audio::dsp::insert::Insert;
 use groovebox::audio::synth::{SynthTrack, presets_for};
-use groovebox::project::TrackId;
+use groovebox::project::{InsertType, LfoSync, LfoTrigger, LfoWave, TrackId, TrackParams};
 
 const SR: u32 = 48_000;
 const SECONDS: f32 = 4.0;
@@ -52,6 +53,7 @@ const BASS: Phrase = &[
 fn main() -> anyhow::Result<()> {
     let dir = PathBuf::from("target/renders");
     std::fs::create_dir_all(&dir)?;
+    render_demos(&dir)?;
     for (track, phrase) in [(TrackId::Chords, CHORDS), (TrackId::Lead, LEAD), (TrackId::Bass, BASS)] {
         for (idx, preset) in presets_for(track).iter().enumerate() {
             let mut synth = SynthTrack::new(track, SR as f32);
@@ -103,6 +105,44 @@ fn play_beat(drums: &mut DrumTrack) -> Vec<f32> {
         .collect()
 }
 
+/// A few of the sound-shaping controls in action, one file each.
+fn render_demos(dir: &Path) -> anyhow::Result<()> {
+    let preset = |track, name: &str| presets_for(track).iter().position(|p| p.name == name).expect(name);
+    let shaped = |track, name: &str, params: TrackParams| {
+        let mut synth = SynthTrack::new(track, SR as f32);
+        synth.set_preset(preset(track, name));
+        // The phrases are written at 120 BPM, so a synced LFO follows that.
+        synth.set_tempo(120.0);
+        synth.set_params(&params);
+        synth
+    };
+    let wobble = TrackParams {
+        lfo_filter: 0.8,
+        lfo_wave: LfoWave::Sine,
+        lfo_sync: LfoSync::Eighth,
+        lfo_trigger: LfoTrigger::Free,
+        ..TrackParams::default()
+    };
+    let vibrato = TrackParams { lfo_pitch: 0.25, lfo_rate: 0.75, ..TrackParams::default() };
+    let swell = TrackParams { env_filter: 0.6, attack: 0.7, ..TrackParams::default() };
+    let demos = [
+        ("demo-saw-lead-lfo-filter-1-8.wav", play_phrase(&mut shaped(TrackId::Lead, "Saw Lead", wobble), LEAD)),
+        ("demo-square-lead-vibrato.wav", play_phrase(&mut shaped(TrackId::Lead, "Square Lead", vibrato), LEAD)),
+        ("demo-warm-pad-env-filter.wav", play_phrase(&mut shaped(TrackId::Chords, "Warm Pad", swell), CHORDS)),
+    ];
+    for (name, samples) in demos {
+        write_wav(&dir.join(name), &samples)?;
+        println!("{name}");
+    }
+    let bass = play_phrase(&mut shaped(TrackId::Bass, "Acid Bass", TrackParams::default()), BASS);
+    let mut fuzz = Insert::new(SR as f32);
+    fuzz.set(InsertType::Fuzz, [0.7, 0.5, 0.5], 1.0);
+    let fuzzed: Vec<f32> = bass.iter().map(|&x| fuzz.process(x)).collect();
+    write_wav(&dir.join("demo-acid-bass-fuzz.wav"), &fuzzed)?;
+    println!("demo-acid-bass-fuzz.wav");
+    Ok(())
+}
+
 fn play_phrase(synth: &mut SynthTrack, phrase: Phrase) -> Vec<f32> {
     let samples_per_beat = SR as f32 * 0.5;
     let total = (SECONDS * SR as f32) as usize;
@@ -117,6 +157,10 @@ fn play_phrase(synth: &mut SynthTrack, phrase: Phrase) -> Vec<f32> {
     let mut next = 0;
     (0..total)
         .map(|i| {
+            if i % 128 == 0 {
+                // As the engine does once per audio block: the transport is stopped.
+                synth.sync_lfo(None);
+            }
             while next < events.len() && events[next].0 == i {
                 let (_, on, p) = events[next];
                 if on { synth.note_on(p, 0.8) } else { synth.note_off(p) }
