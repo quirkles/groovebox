@@ -149,6 +149,14 @@ impl Session {
         }
     }
 
+    /// Saves to the current file if there is one; false means a dialog is needed.
+    /// Takes no command list: a plain save never interrupts what's playing.
+    pub fn quick_save(&mut self) -> bool {
+        let Some(path) = self.file_path.clone() else { return false };
+        self.save_to(&path);
+        true
+    }
+
     pub fn save_to(&mut self, path: &Path) {
         match file::save(&self.project, path) {
             Ok(()) => {
@@ -699,5 +707,17 @@ mod tests {
         s.save_to(Path::new("/no/such/dir/loop.groove"));
         assert!(s.status.as_deref().unwrap().starts_with("Couldn't save"));
         assert_eq!(s.file_path, None);
+    }
+
+    #[test]
+    fn quick_save_needs_a_known_path() {
+        let mut s = session();
+        assert!(!s.quick_save());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loop.groove");
+        s.file_path = Some(path.clone());
+        s.project.tempo_bpm = 101.0;
+        assert!(s.quick_save());
+        assert_eq!(file::load(&path).unwrap().tempo_bpm, 101.0);
     }
 }

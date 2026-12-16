@@ -53,17 +53,19 @@ impl GrooveboxApp {
 
     /// Save and Open need a file dialog, which only the window can show.
     fn handle_request(&mut self, request: UiRequest) {
+        // A plain save to the current file opens no dialog, so it mustn't interrupt the music.
+        if request == UiRequest::Save && self.session.quick_save() {
+            return;
+        }
         // The dialog is modal and swallows key releases: let go of every note first.
         self.session.prepare_for_dialog(&mut self.cmds);
         self.audio.send_all(&mut self.cmds);
         let dialog = || rfd::FileDialog::new().add_filter("Groovebox", &[FILE_EXTENSION]);
         match request {
             UiRequest::Save => {
-                let path = self.session.file_path.clone().or_else(|| {
-                    let picked = dialog().set_file_name(format!("untitled.{FILE_EXTENSION}")).save_file()?;
-                    Some(if picked.extension().is_none() { picked.with_extension(FILE_EXTENSION) } else { picked })
-                });
-                if let Some(path) = path {
+                let picked = dialog().set_file_name(format!("untitled.{FILE_EXTENSION}")).save_file();
+                if let Some(picked) = picked {
+                    let path = if picked.extension().is_none() { picked.with_extension(FILE_EXTENSION) } else { picked };
                     self.session.save_to(&path);
                 }
             }
@@ -155,7 +157,9 @@ impl eframe::App for GrooveboxApp {
         self.session.sync(&mut self.cmds);
         self.audio.send_all(&mut self.cmds);
         if self.session.playing {
-            ui.ctx().request_repaint();
+            // About 60 fps for the playhead. Not every frame: without vsync that would spin the CPU.
+            // Key presses still get a frame straight away.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         }
         if let Some(snapshot) = &mut self.snapshot {
             snapshot.tick(ui.ctx());

@@ -141,4 +141,21 @@ mod tests {
         let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["a.groove"]);
     }
+
+    #[test]
+    fn missing_nested_fields_fall_back_to_defaults() {
+        let mut v = serde_json::to_value(Project::default()).unwrap();
+        v["tracks"][1]["params"].as_object_mut().unwrap().remove("tune");
+        v["tracks"][2].as_object_mut().unwrap().remove("preset");
+        v["tracks"][3]["pattern"].as_object_mut().unwrap().remove("notes");
+        v["fx"].as_object_mut().unwrap().remove("master");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.groove");
+        std::fs::write(&path, v.to_string()).unwrap();
+        let p = load(&path).unwrap();
+        assert_eq!(p.tracks[1].params.tune, 0.5);
+        assert_eq!(p.tracks[2].preset, 0);
+        assert!(p.tracks[3].pattern.notes().is_empty());
+        assert_eq!(p.fx.master, 0.8);
+    }
 }

@@ -54,7 +54,13 @@ impl LiveInput {
             // Releases go by what the key started, whatever has changed since.
             if let Some(i) = self.held.iter().position(|h| h.0 == key) {
                 let (_, track, pitches) = self.held.remove(i);
-                out.extend(pitches.into_iter().map(|pitch| Action::NoteOff { track, pitch }));
+                for pitch in pitches {
+                    // Another held key (an overlapping chord) may share this pitch: it sounds until that key lets go.
+                    let still_held = self.held.iter().any(|(_, t, ps)| *t == track && ps.contains(&pitch));
+                    if !still_held {
+                        out.push(Action::NoteOff { track, pitch });
+                    }
+                }
             }
             return;
         }
@@ -102,8 +108,14 @@ impl LiveInput {
     }
 
     pub fn release_all(&mut self, out: &mut Vec<Action>) {
+        let mut released: Vec<(TrackId, u8)> = Vec::new();
         for (_, track, pitches) in self.held.drain(..) {
-            out.extend(pitches.into_iter().map(|pitch| Action::NoteOff { track, pitch }));
+            for pitch in pitches {
+                if !released.contains(&(track, pitch)) {
+                    released.push((track, pitch));
+                    out.push(Action::NoteOff { track, pitch });
+                }
+            }
         }
     }
 
@@ -327,5 +339,26 @@ mod tests {
     fn top_pitch_is_capped() {
         assert_eq!(note_pitch(16, 7), 112);
         assert_eq!(note_pitch(16, 12), 127);
+    }
+
+    #[test]
+    fn overlapping_chords_keep_shared_notes() {
+        let mut t = t();
+        t.ctx.chord_mode = true;
+        t.ctx.scale = Scale::Major;
+        t.press(A);
+        assert_eq!(pitches(&t.press(D)), [64, 67, 71]);
+        assert_eq!(pitches(&t.release(A)), [60], "64 and 67 are still held by D");
+        assert_eq!(pitches(&t.release(D)), [64, 67, 71]);
+    }
+
+    #[test]
+    fn release_all_sends_each_pitch_once() {
+        let mut t = t();
+        t.ctx.chord_mode = true;
+        t.ctx.scale = Scale::Major;
+        t.press(A);
+        t.press(D);
+        assert_eq!(pitches(&t.release_all()), [60, 64, 67, 71]);
     }
 }

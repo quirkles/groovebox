@@ -51,6 +51,7 @@ pub struct Note {
 
 /// A track's notes, kept sorted by (start, pitch) with no two sharing both.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Pattern {
     notes: Vec<Note>,
 }
@@ -153,6 +154,7 @@ impl DelayTime {
 /// Knob values for one track. All 0..=1 except `filter` (−1..=1).
 /// `attack`, `release`, `tune` and `decay` at 0.5 leave the preset as designed.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TrackParams {
     pub volume: f32,
     pub filter: f32,
@@ -182,6 +184,7 @@ impl Default for TrackParams {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GlobalFx {
     pub delay_time: DelayTime,
     /// 0..=0.9
@@ -196,6 +199,7 @@ impl Default for GlobalFx {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TrackState {
     pub preset: usize,
     pub params: TrackParams,

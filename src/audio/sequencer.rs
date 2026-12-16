@@ -133,10 +133,23 @@ impl Sequencer {
                             continue;
                         }
                         let tick = base + swing_tick(note.start as f64, self.swing);
+                        // The end is swung too, so a swung note keeps its length.
+                        let off_tick = base + swing_tick((note.start + note.len) as f64, self.swing);
                         let Some(f) = frame_of(tick) else { continue };
-                        let Some(slot) = self.active.iter_mut().find(|s| s.is_none()) else { continue };
-                        *slot = Some(Active { track, pitch: note.pitch, off_tick: tick + note.len as f64 });
-                        push(out, (f, SeqEvent::On { track, pitch: note.pitch, velocity: note.velocity }));
+                        let pitch = note.pitch;
+                        // A note already sounding on this pitch ends here, so the two can't cut each other off later.
+                        let sounding = self.active.iter().position(|s| matches!(s, Some(a) if a.track == track && a.pitch == pitch));
+                        let slot = match sounding {
+                            Some(i) => {
+                                let own_off = self.active[i].and_then(|a| frame_of(a.off_tick));
+                                push(out, (own_off.filter(|&o| o < f).unwrap_or(f), SeqEvent::Off { track, pitch }));
+                                Some(i)
+                            }
+                            None => self.active.iter().position(|s| s.is_none()),
+                        };
+                        let Some(i) = slot else { continue };
+                        self.active[i] = Some(Active { track, pitch, off_tick });
+                        push(out, (f, SeqEvent::On { track, pitch, velocity: note.velocity }));
                     }
                 }
             }
@@ -379,5 +392,27 @@ mod tests {
         r.run(&p, 10_000);
         assert!(r.events.is_empty());
         assert_eq!(r.seq.abs_tick(), 0.0);
+    }
+
+    #[test]
+    fn swung_notes_keep_their_length() {
+        let p = pats(&[note(24, 24, 60), note(48, 24, 60)]);
+        let mut r = Run::new(384);
+        r.seq.set_swing(1.0);
+        r.seq.play(false);
+        r.run(&p, 30_000);
+        assert_eq!(r.ons().iter().map(|o| o.0).collect::<Vec<_>>(), [9_000, 12_000]);
+        assert_eq!(r.offs(), [12_000, 21_000]);
+    }
+
+    #[test]
+    fn repeated_pitch_releases_previous_first() {
+        let p = pats(&[note(0, 72, 60), note(24, 24, 60)]);
+        let mut r = Run::new(384);
+        r.seq.play(false);
+        r.run(&p, 30_000);
+        assert_eq!(r.offs(), [6_000, 12_000]);
+        let at_6000: Vec<_> = r.events.iter().filter(|e| e.0 == 6_000).map(|e| e.1).collect();
+        assert!(matches!(at_6000[..], [SeqEvent::Off { .. }, SeqEvent::On { .. }]), "{at_6000:?}");
     }
 }

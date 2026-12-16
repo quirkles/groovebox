@@ -18,6 +18,9 @@ use super::synth::SynthTrack;
 use crate::project::{GlobalFx, Pattern, TrackId, TrackParams};
 use crate::record::RawPlay;
 
+/// The limiter looks this far ahead, which delays everything by the same amount.
+pub const LIMITER_LOOKAHEAD_S: f32 = 0.001;
+
 /// How much of the delay's output also goes into the reverb.
 const DELAY_INTO_REVERB: f32 = 0.3;
 
@@ -52,7 +55,7 @@ impl Engine {
         playhead: Arc<AtomicU64>,
     ) -> Self {
         let mut reverb: Box<dyn AudioUnit> = Box::new(reverb_stereo(20.0, 2.5, 0.5));
-        let mut limiter: Box<dyn AudioUnit> = Box::new(limiter_stereo(0.005, 0.1));
+        let mut limiter: Box<dyn AudioUnit> = Box::new(limiter_stereo(LIMITER_LOOKAHEAD_S, 0.1));
         for unit in [&mut reverb, &mut limiter] {
             unit.set_sample_rate(sample_rate as f64);
             unit.allocate();

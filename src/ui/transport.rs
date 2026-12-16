@@ -4,6 +4,7 @@ use eframe::egui::{self, Color32, ComboBox, RichText};
 
 use super::knob::knob;
 use crate::audio::device::DeviceInfo;
+use crate::audio::engine::LIMITER_LOOKAHEAD_S;
 use crate::audio::protocol::AudioCommand;
 use crate::music::scale::Scale;
 use crate::project::{DelayTime, LoopBars};
@@ -111,13 +112,14 @@ pub fn transport_bar(
     request
 }
 
-/// `Latency ≈ total ms (key→audio q, buffer b, output o)`.
+/// `Latency ≈ total ms (key→audio q, buffer b, limiter l, output o)`.
 pub fn latency_text(queue_ms: Option<f32>, info: &DeviceInfo) -> String {
     let buffer_ms = info.buffer_frames.map(|f| f as f32 * 1_000.0 / info.sample_rate as f32);
+    let limiter_ms = LIMITER_LOOKAHEAD_S * 1_000.0;
     let fmt = |v: Option<f32>| v.map_or("?".to_owned(), |v| format!("{v:.1}"));
-    let total = queue_ms.unwrap_or(0.0) + buffer_ms.unwrap_or(0.0) + info.output_latency_ms;
+    let total = queue_ms.unwrap_or(0.0) + buffer_ms.unwrap_or(0.0) + limiter_ms + info.output_latency_ms;
     format!(
-        "Latency ≈ {total:.1} ms (key→audio {}, buffer {}, output {:.1})",
+        "Latency ≈ {total:.1} ms (key→audio {}, buffer {}, limiter {limiter_ms:.1}, output {:.1})",
         fmt(queue_ms),
         fmt(buffer_ms),
         info.output_latency_ms
@@ -151,8 +153,11 @@ mod tests {
     fn latency_text_adds_up_the_parts() {
         assert_eq!(
             latency_text(Some(1.0), &info(5.0)),
-            "Latency ≈ 8.7 ms (key→audio 1.0, buffer 2.7, output 5.0)"
+            "Latency ≈ 9.7 ms (key→audio 1.0, buffer 2.7, limiter 1.0, output 5.0)"
         );
-        assert_eq!(latency_text(None, &info(5.0)), "Latency ≈ 7.7 ms (key→audio ?, buffer 2.7, output 5.0)");
+        assert_eq!(
+            latency_text(None, &info(5.0)),
+            "Latency ≈ 8.7 ms (key→audio ?, buffer 2.7, limiter 1.0, output 5.0)"
+        );
     }
 }

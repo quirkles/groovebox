@@ -18,7 +18,11 @@ fn main() {
         // A snapshot run must not take keyboard focus from whatever the person is doing.
         viewport = viewport.with_active(false);
     }
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    // Without vsync a key press starts a frame straight away instead of waiting up to a
+    // whole display frame (~17 ms) before the app even sees it.
+    options.wgpu_options.surface =
+        eframe::SurfaceConfig { present_mode: eframe::wgpu::PresentMode::AutoNoVsync, ..eframe::SurfaceConfig::LOW_LATENCY };
     let result = eframe::run_native("Groovebox", options, Box::new(|cc| Ok(Box::new(GrooveboxApp::new(cc, audio)))));
     if let Err(err) = result {
         eprintln!("Groovebox window error: {err}");
