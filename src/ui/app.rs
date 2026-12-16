@@ -11,7 +11,7 @@ use super::tracks::{page_id, track_panel};
 use super::transport::transport_bar;
 use crate::audio::device::AudioHandle;
 use crate::audio::protocol::AudioCommand;
-use crate::input::map_key;
+use crate::input::swallows;
 use crate::project::file::FILE_EXTENSION;
 use crate::project::{Project, TrackId};
 use crate::session::{Session, UiRequest};
@@ -41,7 +41,7 @@ impl GrooveboxApp {
                 audio.send_all(&mut cmds);
             }
             if let Some(i) = Snapshot::track_from_env() {
-                session.selected = TrackId::ALL[i];
+                session.select_track(TrackId::ALL[i]);
             }
             if let Some(page) = Snapshot::page_from_env() {
                 cc.egui_ctx.data_mut(|d| d.insert_temp(page_id(session.selected), page));
@@ -110,7 +110,7 @@ impl eframe::App for GrooveboxApp {
                     *request = Some(req);
                 }
                 // Widgets never see our keys, so Space can't press a focused button.
-                map_key(key, modifiers).is_none()
+                !swallows(key, modifiers)
             }
             Event::WindowFocused(false) => {
                 focused = false;

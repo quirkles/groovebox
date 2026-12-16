@@ -12,7 +12,8 @@ use crate::input::{Action, LiveInput, PlayCtx};
 use crate::project::edit::{cycle_drum_step, resize_loop};
 use crate::project::file;
 use crate::music::timing::TICKS_PER_STEP;
-use crate::project::{History, LoopBars, NORMAL_VELOCITY, Note, Project, TrackId};
+use crate::project::selection::{self, Clipboard, NoteKey, Selection, notes_in_bars};
+use crate::project::{History, LoopBars, NORMAL_VELOCITY, Note, Pattern, Project, TrackId};
 use crate::record::{RecordCtx, Recorder};
 use crate::ui::NoteEdit;
 
@@ -34,6 +35,12 @@ pub struct Session {
     pub latency_ms: Option<f32>,
     pub status: Option<String>,
     pub file_path: Option<PathBuf>,
+    /// The bar under the mouse pointer over a grid or bar strip; set by the UI every frame.
+    pub paste_bar: Option<u32>,
+    selection: Option<Selection>,
+    clipboard: Option<Clipboard>,
+    /// While the selection is being dragged: the pattern and selected keys from before the drag.
+    drag_base: Option<(Pattern, Vec<NoteKey>)>,
     /// What the audio thread was last told.
     sent: Project,
 }
@@ -52,6 +59,10 @@ impl Session {
             latency_ms: None,
             status: None,
             file_path: None,
+            paste_bar: None,
+            selection: None,
+            clipboard: None,
+            drag_base: None,
         }
     }
 
@@ -87,7 +98,7 @@ impl Session {
                     out.push(AudioCommand::NoteOn { track, pitch, velocity: NORMAL_VELOCITY, key_time: Some(at) });
                 }
                 Action::NoteOff { track, pitch } => out.push(AudioCommand::NoteOff { track, pitch }),
-                Action::SelectTrack(track) => self.selected = track,
+                Action::SelectTrack(track) => self.select_track(track),
                 Action::ToggleMute(track) => {
                     let params = &mut self.project.track_mut(track).params;
                     params.muted = !params.muted;
@@ -98,6 +109,12 @@ impl Session {
                 Action::Redo => self.redo(),
                 Action::Save => request = Some(UiRequest::Save),
                 Action::Open => request = Some(UiRequest::Open),
+                Action::Copy => self.copy_selection(),
+                Action::Cut => self.cut_selection(),
+                Action::Paste => self.paste(),
+                Action::SelectAll => self.select_all(),
+                Action::DeleteSelection => self.delete_selection(),
+                Action::ClearSelection => self.clear_selection(),
             }
         }
         request
@@ -133,6 +150,8 @@ impl Session {
         }
         self.project = project;
         self.history = History::default();
+        self.selection = None;
+        self.drag_base = None;
         self.recorder.begin_session();
         self.startup(out);
         self.file_path = Some(path);
@@ -183,6 +202,7 @@ impl Session {
         if let Some(prev) = self.history.undo(&self.project.note_state()) {
             self.project.restore(prev);
         }
+        self.selection = None;
         // The next recorded note starts a fresh undo step.
         self.recorder.reset_checkpoint();
     }
@@ -191,18 +211,25 @@ impl Session {
         if let Some(next) = self.history.redo(&self.project.note_state()) {
             self.project.restore(next);
         }
+        self.selection = None;
         self.recorder.reset_checkpoint();
     }
 
     pub fn clear_track(&mut self, track: TrackId) {
         self.history.checkpoint(&self.project.note_state());
         self.project.track_mut(track).pattern.clear();
+        self.selection = None;
         self.recorder.reset_checkpoint();
     }
 
     /// Add, Delete and BeginDrag take an undo checkpoint; Move and Resize don't,
     /// so a whole drag is one undo step.
     pub fn apply_note_edit(&mut self, track: TrackId, edit: NoteEdit) {
+        if matches!(edit, NoteEdit::BeginSelectionDrag | NoteEdit::MoveSelection { .. } | NoteEdit::EndSelectionDrag) {
+            self.drag_selection(track, edit);
+            self.recorder.reset_checkpoint();
+            return;
+        }
         let loop_ticks = self.project.loop_ticks();
         let state = self.project.note_state();
         let pattern = &mut self.project.track_mut(track).pattern;
@@ -230,6 +257,8 @@ impl Session {
                     pattern.set_len(i, len, loop_ticks);
                 }
             }
+            // Handled by drag_selection above.
+            NoteEdit::BeginSelectionDrag | NoteEdit::MoveSelection { .. } | NoteEdit::EndSelectionDrag => {}
         }
         self.recorder.reset_checkpoint();
     }
@@ -250,6 +279,7 @@ impl Session {
         self.history.checkpoint(&state);
         resize_loop(&mut state, bars);
         self.project.restore(state);
+        self.selection = None;
         self.recorder.reset_checkpoint();
     }
 
@@ -282,6 +312,139 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// Switches the track on screen. The selection belongs to the old track, so it goes.
+    pub fn select_track(&mut self, track: TrackId) {
+        self.selected = track;
+        self.selection = None;
+    }
+
+    /// The selection, if it belongs to the track on screen.
+    fn selection_here(&self) -> Option<&Selection> {
+        self.selection.as_ref().filter(|s| s.track == self.selected)
+    }
+
+    fn set_selection(&mut self, keys: Vec<NoteKey>, bars: Vec<u32>) {
+        self.selection = (!keys.is_empty() || !bars.is_empty()).then(|| Selection { track: self.selected, keys, bars });
+    }
+
+    /// Each step of dragging the selection starts again from the pattern as it was before the drag,
+    /// so notes the selection passes over come back once it has moved on.
+    fn drag_selection(&mut self, track: TrackId, edit: NoteEdit) {
+        match edit {
+            NoteEdit::BeginSelectionDrag => {
+                let keys = self.selected_keys();
+                if !keys.is_empty() {
+                    self.history.checkpoint(&self.project.note_state());
+                    self.drag_base = Some((self.project.track(track).pattern.clone(), keys));
+                }
+            }
+            NoteEdit::MoveSelection { d_steps, d_pitch } => {
+                let Some((base, keys)) = &self.drag_base else { return };
+                let loop_ticks = self.project.loop_ticks();
+                let pattern = &mut self.project.track_mut(track).pattern;
+                *pattern = base.clone();
+                let moved = selection::move_keys(pattern, keys, d_steps, d_pitch, loop_ticks);
+                self.set_selection(moved, Vec::new());
+            }
+            NoteEdit::EndSelectionDrag => self.drag_base = None,
+            _ => {}
+        }
+    }
+
+    /// The selected notes on the track on screen, only those that still exist.
+    pub fn selected_keys(&self) -> Vec<NoteKey> {
+        let Some(sel) = self.selection_here() else { return Vec::new() };
+        let pattern = &self.project.track(self.selected).pattern;
+        if sel.bars.is_empty() {
+            sel.keys.iter().copied().filter(|&(start, pitch)| pattern.find(start, pitch).is_some()).collect()
+        } else {
+            // Worked out afresh, so notes recorded into a selected bar since count too.
+            notes_in_bars(pattern, &sel.bars)
+        }
+    }
+
+    /// The whole bars selected on the track on screen.
+    pub fn selected_bars(&self) -> Vec<u32> {
+        self.selection_here().map(|s| s.bars.clone()).unwrap_or_default()
+    }
+
+    /// A box selection; empty clears.
+    pub fn select_keys(&mut self, keys: Vec<NoteKey>) {
+        self.set_selection(keys, Vec::new());
+    }
+
+    /// Plain click: just this bar. Shift-click: add it, or take it out if it's already selected.
+    pub fn click_bar(&mut self, bar: u32, shift: bool) {
+        let mut bars = if shift { self.selected_bars() } else { Vec::new() };
+        match bars.iter().position(|&b| b == bar) {
+            Some(i) => {
+                bars.remove(i);
+            }
+            None => bars.push(bar),
+        }
+        bars.sort_unstable();
+        self.set_selection(Vec::new(), bars);
+    }
+
+    /// Every bar of the loop.
+    pub fn select_all(&mut self) {
+        self.set_selection(Vec::new(), (0..self.project.loop_bars.bars()).collect());
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+    }
+
+    /// One undo step. With nothing selected, does nothing.
+    pub fn delete_selection(&mut self) {
+        let keys = self.selected_keys();
+        if keys.is_empty() {
+            return;
+        }
+        self.history.checkpoint(&self.project.note_state());
+        selection::delete(&mut self.project.track_mut(self.selected).pattern, &keys);
+        // Selected bars stay selected, now empty; a box selection has nothing left to point at.
+        if self.selected_bars().is_empty() {
+            self.selection = None;
+        }
+        self.recorder.reset_checkpoint();
+    }
+
+    pub fn copy_selection(&mut self) {
+        let pattern = &self.project.track(self.selected).pattern;
+        if let Some(clip) = selection::copy(pattern, &self.selected_keys(), &self.selected_bars(), self.selected.is_synth()) {
+            self.clipboard = Some(clip);
+        }
+    }
+
+    pub fn cut_selection(&mut self) {
+        self.copy_selection();
+        self.delete_selection();
+    }
+
+    /// Pastes at the bar under the pointer, or else where the copy came from. Drum hits only go to
+    /// the drum track and synth notes only to synth tracks; anything else does nothing.
+    pub fn paste(&mut self) {
+        if !self.has_clipboard() {
+            return;
+        }
+        let Some(clip) = &self.clipboard else { return };
+        let at_bar = self.paste_bar.unwrap_or(clip.origin_bar);
+        if at_bar >= self.project.loop_bars.bars() {
+            return;
+        }
+        self.history.checkpoint(&self.project.note_state());
+        let loop_ticks = self.project.loop_ticks();
+        let pasted = selection::paste(&mut self.project.track_mut(self.selected).pattern, clip, at_bar, loop_ticks);
+        self.set_selection(pasted, Vec::new());
+        self.recorder.reset_checkpoint();
+    }
+
+    /// Whether Cmd+V would paste anything on the track on screen.
+    pub fn has_clipboard(&self) -> bool {
+        self.clipboard.as_ref().is_some_and(|c| c.synth == self.selected.is_synth())
     }
 
     /// Sends the audio thread whatever changed since it was last told.
@@ -719,5 +882,151 @@ mod tests {
         s.project.tempo_bpm = 101.0;
         assert!(s.quick_save());
         assert_eq!(file::load(&path).unwrap().tempo_bpm, 101.0);
+    }
+
+    const BAR: u32 = crate::music::timing::TICKS_PER_BAR;
+    const CMD: Modifiers = Modifiers::COMMAND;
+
+    fn note_at(start: u32, pitch: u8) -> Note {
+        Note { start, len: TICKS_PER_STEP, pitch, velocity: NORMAL_VELOCITY }
+    }
+
+    fn add(s: &mut Session, track: TrackId, notes: &[Note]) {
+        for &n in notes {
+            s.project.track_mut(track).pattern.insert(n);
+        }
+    }
+
+    fn keys(s: &Session, track: TrackId) -> Vec<NoteKey> {
+        s.project.track(track).pattern.notes().iter().map(|n| (n.start, n.pitch)).collect()
+    }
+
+    #[test]
+    fn select_all_then_delete_is_one_undo_step() {
+        let mut s = session();
+        add(&mut s, Chords, &[note_at(0, 60), note_at(BAR, 64)]);
+        press(&mut s, A, CMD, Instant::now());
+        press(&mut s, Backspace, NONE, Instant::now());
+        assert!(keys(&s, Chords).is_empty());
+        s.undo();
+        assert_eq!(keys(&s, Chords), [(0, 60), (BAR, 64)]);
+    }
+
+    #[test]
+    fn switching_tracks_clears_the_selection_but_keeps_the_clipboard() {
+        let mut s = session();
+        add(&mut s, Chords, &[note_at(48, 60)]);
+        s.select_all();
+        s.copy_selection();
+        s.select_track(Bass);
+        s.select_track(Chords);
+        assert!(s.selected_keys().is_empty());
+        assert!(s.has_clipboard());
+    }
+
+    #[test]
+    fn paste_goes_to_the_bar_under_the_pointer() {
+        let mut s = session();
+        add(&mut s, Chords, &[note_at(48, 60)]);
+        s.click_bar(0, false);
+        s.copy_selection();
+        s.paste_bar = Some(1);
+        s.paste();
+        assert_eq!(keys(&s, Chords), [(48, 60), (BAR + 48, 60)]);
+        assert_eq!(s.selected_keys(), [(BAR + 48, 60)]);
+    }
+
+    #[test]
+    fn paste_without_the_pointer_goes_back_where_it_came_from() {
+        let mut s = session();
+        s.select_track(TrackId::Lead);
+        add(&mut s, TrackId::Lead, &[note_at(BAR + 96, 72)]);
+        s.click_bar(1, false);
+        s.copy_selection();
+        s.select_track(Bass);
+        s.paste_bar = None;
+        s.paste();
+        assert_eq!(keys(&s, Bass), [(BAR + 96, 72)]);
+    }
+
+    #[test]
+    fn drums_do_not_paste_into_a_synth_track() {
+        let mut s = session();
+        s.select_track(Drums);
+        add(&mut s, Drums, &[note_at(0, 0)]);
+        s.select_all();
+        s.copy_selection();
+        s.select_track(Bass);
+        s.paste();
+        assert!(keys(&s, Bass).is_empty());
+        assert_eq!(s.history.undo_len(), 0);
+    }
+
+    #[test]
+    fn cut_copies_then_deletes() {
+        let mut s = session();
+        add(&mut s, Chords, &[note_at(0, 60)]);
+        s.select_keys(vec![(0, 60)]);
+        s.cut_selection();
+        assert!(keys(&s, Chords).is_empty());
+        s.paste_bar = Some(1);
+        s.paste();
+        assert_eq!(keys(&s, Chords), [(BAR, 60)]);
+    }
+
+    #[test]
+    fn shift_clicking_a_bar_adds_or_removes_it() {
+        let mut s = session();
+        s.click_bar(0, false);
+        s.click_bar(1, true);
+        assert_eq!(s.selected_bars(), [0, 1]);
+        s.click_bar(0, true);
+        assert_eq!(s.selected_bars(), [1]);
+        s.click_bar(0, false);
+        assert_eq!(s.selected_bars(), [0]);
+    }
+
+    #[test]
+    fn undo_loop_change_clear_and_open_each_clear_the_selection() {
+        let mut s = session();
+        add(&mut s, Chords, &[note_at(0, 60)]);
+        let reset = |s: &mut Session| s.select_keys(vec![(0, 60)]);
+        reset(&mut s);
+        s.undo();
+        assert!(s.selected_keys().is_empty());
+        reset(&mut s);
+        s.set_loop_bars(LoopBars::Four);
+        assert!(s.selected_keys().is_empty());
+        reset(&mut s);
+        s.clear_track(Chords);
+        assert!(s.selected_keys().is_empty());
+        add(&mut s, Chords, &[note_at(0, 60)]);
+        reset(&mut s);
+        s.load_project(s.project.clone(), PathBuf::from("song.groove"), &mut vec![]);
+        assert!(s.selected_keys().is_empty());
+    }
+
+    #[test]
+    fn deleted_notes_drop_out_of_the_selection() {
+        let mut s = session();
+        add(&mut s, Chords, &[note_at(0, 60), note_at(24, 62)]);
+        s.select_keys(vec![(0, 60), (24, 62)]);
+        s.apply_note_edit(Chords, NoteEdit::Delete { start: 0, pitch: 60 });
+        assert_eq!(s.selected_keys(), [(24, 62)]);
+    }
+
+    #[test]
+    fn dragging_a_selection_over_a_note_leaves_that_note_alone() {
+        let mut s = session();
+        add(&mut s, Chords, &[note_at(0, 62), note_at(24, 62)]);
+        s.select_keys(vec![(0, 62)]);
+        s.apply_note_edit(Chords, NoteEdit::BeginSelectionDrag);
+        s.apply_note_edit(Chords, NoteEdit::MoveSelection { d_steps: 1, d_pitch: 0 }); // lands on (24, 62)
+        s.apply_note_edit(Chords, NoteEdit::MoveSelection { d_steps: 2, d_pitch: 0 }); // moves on past it
+        s.apply_note_edit(Chords, NoteEdit::EndSelectionDrag);
+        assert_eq!(keys(&s, Chords), [(24, 62), (48, 62)]);
+        assert_eq!(s.selected_keys(), [(48, 62)]);
+        s.undo();
+        assert_eq!(keys(&s, Chords), [(0, 62), (24, 62)]);
     }
 }

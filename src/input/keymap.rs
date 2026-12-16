@@ -18,6 +18,12 @@ pub enum KeyAction {
     Redo,
     Save,
     Open,
+    Copy,
+    Cut,
+    Paste,
+    SelectAll,
+    DeleteSelection,
+    ClearSelection,
 }
 
 /// The note keys in pitch order: a piano octave and a bit across the home row, sharps above.
@@ -53,6 +59,10 @@ pub fn map_key(key: Key, mods: Modifiers) -> Option<KeyAction> {
             Key::Z => Some(KeyAction::Undo),
             Key::S => Some(KeyAction::Save),
             Key::O => Some(KeyAction::Open),
+            Key::C => Some(KeyAction::Copy),
+            Key::X => Some(KeyAction::Cut),
+            Key::V => Some(KeyAction::Paste),
+            Key::A => Some(KeyAction::SelectAll),
             _ => None,
         };
     }
@@ -63,10 +73,18 @@ pub fn map_key(key: Key, mods: Modifiers) -> Option<KeyAction> {
     match key {
         Key::Space => Some(KeyAction::PlayStop),
         Key::Enter => Some(KeyAction::ToggleRecord),
+        Key::Backspace | Key::Delete => Some(KeyAction::DeleteSelection),
+        Key::Escape => Some(KeyAction::ClearSelection),
         Key::Z => Some(KeyAction::OctaveDown),
         Key::X => Some(KeyAction::OctaveUp),
         _ => NOTE_KEYS.iter().position(|k| *k == key).map(|i| KeyAction::Note(i as u8)),
     }
+}
+
+/// Whether a key press is ours alone: widgets never see it (so Space can't press a focused button).
+/// Esc is the exception: it also closes an open dropdown.
+pub fn swallows(key: Key, mods: Modifiers) -> bool {
+    key != Key::Escape && map_key(key, mods).is_some()
 }
 
 /// On the drum track the white keys play the eight drums; the black keys do nothing.
@@ -96,6 +114,28 @@ mod tests {
     #[test]
     fn unmapped_key_does_nothing() {
         assert_eq!(map_key(Key::Q, Modifiers::NONE), None);
-        assert_eq!(map_key(Key::A, Modifiers::COMMAND), None);
+        assert_eq!(map_key(Key::B, Modifiers::COMMAND), None);
+    }
+
+    #[test]
+    fn clipboard_shortcuts_map() {
+        let cmd = Modifiers::COMMAND;
+        assert_eq!(map_key(Key::C, cmd), Some(KeyAction::Copy));
+        assert_eq!(map_key(Key::X, cmd), Some(KeyAction::Cut));
+        assert_eq!(map_key(Key::V, cmd), Some(KeyAction::Paste));
+        assert_eq!(map_key(Key::A, cmd), Some(KeyAction::SelectAll));
+        assert_eq!(map_key(Key::Backspace, Modifiers::NONE), Some(KeyAction::DeleteSelection));
+        assert_eq!(map_key(Key::Delete, Modifiers::NONE), Some(KeyAction::DeleteSelection));
+        assert_eq!(map_key(Key::Escape, Modifiers::NONE), Some(KeyAction::ClearSelection));
+        assert_eq!(map_key(Key::A, Modifiers::NONE), Some(KeyAction::Note(0)));
+        assert_eq!(map_key(Key::X, Modifiers::NONE), Some(KeyAction::OctaveUp));
+    }
+
+    #[test]
+    fn escape_still_reaches_widgets() {
+        assert!(!swallows(Key::Escape, Modifiers::NONE));
+        assert!(swallows(Key::Backspace, Modifiers::NONE));
+        assert!(swallows(Key::Space, Modifiers::NONE));
+        assert!(!swallows(Key::Q, Modifiers::NONE));
     }
 }

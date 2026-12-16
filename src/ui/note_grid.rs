@@ -39,6 +39,11 @@ pub enum NoteEdit {
     BeginDrag,
     Move { from: (u32, u8), to: (u32, u8) },
     Resize { at: (u32, u8), len: u32 },
+    /// Dragging the selection starts: one undo step for the whole gesture.
+    BeginSelectionDrag,
+    /// How far the selection has been dragged, measured from where the drag began.
+    MoveSelection { d_steps: i32, d_pitch: i32 },
+    EndSelectionDrag,
 }
 
 /// What's under `pos`. Row 0 is `top_pitch`; each row down is a semitone lower.

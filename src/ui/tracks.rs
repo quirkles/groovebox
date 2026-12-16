@@ -25,7 +25,7 @@ pub fn track_panel(ui: &mut egui::Ui, session: &mut Session) {
         ui.horizontal(|ui| {
             let label = RichText::new(format!("{} {}", i + 1, track.name())).size(16.0);
             if ui.selectable_label(session.selected == track, label).clicked() {
-                session.selected = track;
+                session.select_track(track);
             }
             let muted = &mut session.project.track_mut(track).params.muted;
             if ui.add(egui::Button::selectable(*muted, "M")).on_hover_text("Mute (Shift + number)").clicked() {

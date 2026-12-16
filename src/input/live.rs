@@ -18,6 +18,12 @@ pub enum Action {
     Redo,
     Save,
     Open,
+    Copy,
+    Cut,
+    Paste,
+    SelectAll,
+    DeleteSelection,
+    ClearSelection,
 }
 
 /// What a key press needs to know about the project.
@@ -89,6 +95,12 @@ impl LiveInput {
             KeyAction::Redo => out.push(Action::Redo),
             KeyAction::Save => out.push(Action::Save),
             KeyAction::Open => out.push(Action::Open),
+            KeyAction::Copy => out.push(Action::Copy),
+            KeyAction::Cut => out.push(Action::Cut),
+            KeyAction::Paste => out.push(Action::Paste),
+            KeyAction::SelectAll => out.push(Action::SelectAll),
+            KeyAction::DeleteSelection => out.push(Action::DeleteSelection),
+            KeyAction::ClearSelection => out.push(Action::ClearSelection),
         }
     }
 
@@ -360,5 +372,16 @@ mod tests {
         t.press(A);
         t.press(D);
         assert_eq!(pitches(&t.release_all()), [60, 64, 67, 71]);
+    }
+
+    #[test]
+    fn clipboard_keys_become_actions() {
+        let mut t = t();
+        assert_eq!(t.cmd(C), [Action::Copy]);
+        assert_eq!(t.cmd(X), [Action::Cut]);
+        assert_eq!(t.cmd(V), [Action::Paste]);
+        assert_eq!(t.cmd(A), [Action::SelectAll]);
+        assert_eq!(t.press(Backspace), [Action::DeleteSelection]);
+        assert_eq!(t.press(Escape), [Action::ClearSelection]);
     }
 }
