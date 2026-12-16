@@ -111,6 +111,16 @@ fn unknown_sound_names_fall_back() {
 }
 
 #[test]
+fn each_insert_type_keeps_its_own_knobs() {
+    let mut p = TrackParams { insert: InsertType::Fuzz, ..TrackParams::default() };
+    p.insert_knobs[InsertType::Fuzz.index()] = [0.9, 0.2, 0.4];
+    p.insert = InsertType::Crush;
+    assert_eq!(p.active_insert_knobs(), InsertType::Crush.default_knobs());
+    p.insert = InsertType::Fuzz;
+    assert_eq!(p.active_insert_knobs(), [0.9, 0.2, 0.4]);
+}
+
+#[test]
 fn out_of_range_sound_values_are_clamped() {
     // env_filter 3.0 → 1.0, env_pitch -9.0 → -1.0, cutoff 7.0 → 1.0, insert_knobs[1][2] = -2.0 → 0.0, insert_mix 5.0 → 1.0
 }
@@ -370,7 +380,7 @@ git add src/audio && git commit -m "feat: envelope, filter and LFO controls on s
     - All output finite, `peak <= 4.0`.
   - `drive_adds_harmonics`: for Soft, Hard, Fold and Fuzz, on a 0.3-amplitude 220 Hz sine, brightness at Drive 1 is greater than at Drive 0.
   - `distortion_centre_is_about_dry_loudness`: for the four distortions at knobs `[0.5, 0.5, 0.5]` on the same sine, `rms_out / rms_in` is in 0.5..=2.0.
-  - `crush_one_bit_has_at_most_three_levels`: Crush with `[1.0, 0.0, 1.0]` on a 0.8 sine gives at most 3 distinct output values.
+  - `crush_one_bit_has_at_most_three_levels`: Crush with `[1.0, 0.0, 1.0]` on a 0.8 sine gives at most 3 distinct output values. The spec says two levels, but a mid-tread grid that keeps silence silent gives three at 1 bit (−1, 0, +1). This is deliberate: a mid-rise grid would put a constant DC offset on a silent track.
   - `crush_rate_holds_samples`: Crush with `[0.0, 1.0, 1.0]` on noise gives 600 to 700 value changes per second.
   - `type_change_crossfades`: switch Soft to Fuzz on a 50 Hz, 0.3-amplitude sine. Over the 20 ms around the switch, the max sample-to-sample step is `<= 0.05`.
   - `knob_moves_are_smoothed`: on Soft, Drive jumps from 0 to 1 on the same sine; the max sample-to-sample step is `<= 0.05`.
