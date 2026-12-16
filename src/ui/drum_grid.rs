@@ -108,6 +108,10 @@ pub fn drum_grid(ui: &mut egui::Ui, pattern: &Pattern, loop_ticks: u32, playhead
 
     // A drag starting anywhere draws a selection box.
     let box_id = response.id.with("box");
+    if !(response.drag_started() || response.dragged() || response.drag_stopped()) {
+        // Left over from a drag that ended elsewhere.
+        ui.data_mut(|d| d.remove::<BoxDrag>(box_id));
+    }
     if response.drag_started()
         && let Some(p) = ui.input(|i| i.pointer.press_origin())
     {

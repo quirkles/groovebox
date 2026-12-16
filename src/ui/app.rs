@@ -145,8 +145,10 @@ impl eframe::App for GrooveboxApp {
             let session = &mut self.session;
             let loop_ticks = session.project.loop_ticks();
             let cols = loop_ticks / TICKS_PER_STEP;
+            // Where Cmd+V would land: the bar the pointer was over last frame, on the grid or the strip.
+            let paste_target = session.paste_bar.filter(|_| session.has_clipboard());
             if session.selected == TrackId::Drums {
-                let strip = bar_strip(ui, DRUM_LABEL_W, cols, &session.selected_bars(), session.has_clipboard());
+                let strip = bar_strip(ui, DRUM_LABEL_W, cols, &session.selected_bars(), paste_target);
                 let selected = session.selected_keys();
                 let pattern = &session.project.track(TrackId::Drums).pattern;
                 let grid = drum_grid(ui, pattern, loop_ticks, grid_playhead, &selected);
@@ -164,7 +166,7 @@ impl eframe::App for GrooveboxApp {
                 let track = session.selected;
                 let (root, scale) = (session.project.root, session.project.scale);
                 let octave = session.live.octave(track);
-                let strip = bar_strip(ui, NOTE_LABEL_W, cols, &session.selected_bars(), session.has_clipboard());
+                let strip = bar_strip(ui, NOTE_LABEL_W, cols, &session.selected_bars(), paste_target);
                 let selected = session.selected_keys();
                 let pattern = &session.project.track(track).pattern;
                 let grid = note_grid(ui, pattern, loop_ticks, root, scale, octave, grid_playhead, &selected);

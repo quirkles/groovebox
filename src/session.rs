@@ -39,8 +39,8 @@ pub struct Session {
     pub paste_bar: Option<u32>,
     selection: Option<Selection>,
     clipboard: Option<Clipboard>,
-    /// While the selection is being dragged: the pattern and selected keys from before the drag.
-    drag_base: Option<(Pattern, Vec<NoteKey>)>,
+    /// While the selection is being dragged: its track, and the pattern and selected keys from before the drag.
+    drag_base: Option<(TrackId, Pattern, Vec<NoteKey>)>,
     /// What the audio thread was last told.
     sent: Project,
 }
@@ -203,6 +203,7 @@ impl Session {
             self.project.restore(prev);
         }
         self.selection = None;
+        self.drag_base = None;
         // The next recorded note starts a fresh undo step.
         self.recorder.reset_checkpoint();
     }
@@ -212,6 +213,7 @@ impl Session {
             self.project.restore(next);
         }
         self.selection = None;
+        self.drag_base = None;
         self.recorder.reset_checkpoint();
     }
 
@@ -219,6 +221,7 @@ impl Session {
         self.history.checkpoint(&self.project.note_state());
         self.project.track_mut(track).pattern.clear();
         self.selection = None;
+        self.drag_base = None;
         self.recorder.reset_checkpoint();
     }
 
@@ -280,6 +283,7 @@ impl Session {
         resize_loop(&mut state, bars);
         self.project.restore(state);
         self.selection = None;
+        self.drag_base = None;
         self.recorder.reset_checkpoint();
     }
 
@@ -318,6 +322,7 @@ impl Session {
     pub fn select_track(&mut self, track: TrackId) {
         self.selected = track;
         self.selection = None;
+        self.drag_base = None;
     }
 
     /// The selection, if it belongs to the track on screen.
@@ -337,11 +342,12 @@ impl Session {
                 let keys = self.selected_keys();
                 if !keys.is_empty() {
                     self.history.checkpoint(&self.project.note_state());
-                    self.drag_base = Some((self.project.track(track).pattern.clone(), keys));
+                    self.drag_base = Some((track, self.project.track(track).pattern.clone(), keys));
                 }
             }
             NoteEdit::MoveSelection { d_steps, d_pitch } => {
-                let Some((base, keys)) = &self.drag_base else { return };
+                // A drag only ever moves notes on the track it started on.
+                let Some((_, base, keys)) = self.drag_base.as_ref().filter(|(t, _, _)| *t == track) else { return };
                 let loop_ticks = self.project.loop_ticks();
                 let pattern = &mut self.project.track_mut(track).pattern;
                 *pattern = base.clone();
@@ -405,10 +411,8 @@ impl Session {
         }
         self.history.checkpoint(&self.project.note_state());
         selection::delete(&mut self.project.track_mut(self.selected).pattern, &keys);
-        // Selected bars stay selected, now empty; a box selection has nothing left to point at.
-        if self.selected_bars().is_empty() {
-            self.selection = None;
-        }
+        // Nothing is left to point at; a selected bar left behind would quietly take in new notes.
+        self.selection = None;
         self.recorder.reset_checkpoint();
     }
 
@@ -1028,5 +1032,53 @@ mod tests {
         assert_eq!(s.selected_keys(), [(48, 62)]);
         s.undo();
         assert_eq!(keys(&s, Chords), [(0, 62), (24, 62)]);
+    }
+
+    #[test]
+    fn a_selection_drag_never_reaches_another_track() {
+        let mut s = session();
+        add(&mut s, Chords, &[note_at(0, 60)]);
+        add(&mut s, Bass, &[note_at(96, 36)]);
+        s.select_keys(vec![(0, 60)]);
+        s.apply_note_edit(Chords, NoteEdit::BeginSelectionDrag);
+        s.select_track(Bass);
+        s.apply_note_edit(Bass, NoteEdit::MoveSelection { d_steps: 1, d_pitch: 0 });
+        assert_eq!(keys(&s, Bass), [(96, 36)]);
+        assert_eq!(keys(&s, Chords), [(0, 60)]);
+    }
+
+    #[test]
+    fn undo_mid_drag_ends_the_drag() {
+        let mut s = session();
+        add(&mut s, Chords, &[note_at(0, 60)]);
+        s.select_keys(vec![(0, 60)]);
+        s.apply_note_edit(Chords, NoteEdit::BeginSelectionDrag);
+        s.apply_note_edit(Chords, NoteEdit::MoveSelection { d_steps: 1, d_pitch: 0 });
+        s.undo();
+        s.apply_note_edit(Chords, NoteEdit::MoveSelection { d_steps: 2, d_pitch: 0 });
+        assert_eq!(keys(&s, Chords), [(0, 60)]);
+    }
+
+    #[test]
+    fn deleting_selected_bars_clears_the_selection() {
+        let mut s = session();
+        add(&mut s, Chords, &[note_at(0, 60)]);
+        s.click_bar(0, false);
+        s.delete_selection();
+        assert!(s.selected_bars().is_empty());
+        add(&mut s, Chords, &[note_at(48, 62)]);
+        assert!(s.selected_keys().is_empty());
+    }
+
+    #[test]
+    fn cutting_twice_keeps_the_first_cut_on_the_clipboard() {
+        let mut s = session();
+        add(&mut s, Chords, &[note_at(0, 60)]);
+        s.click_bar(0, false);
+        s.cut_selection();
+        s.cut_selection();
+        s.paste_bar = Some(1);
+        s.paste();
+        assert_eq!(keys(&s, Chords), [(BAR, 60)]);
     }
 }

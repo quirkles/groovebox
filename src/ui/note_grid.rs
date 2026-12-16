@@ -258,6 +258,16 @@ fn handle_pointer(
     let command = ui.input(|i| i.modifiers.command);
     let is_selected = |i: usize| selected.contains(&(notes[i].start, notes[i].pitch));
 
+    // A drag that ended somewhere this grid never heard about (say the track changed mid-drag)
+    // must not linger and steer the next one.
+    let dragging = response.drag_started() || response.dragged() || response.drag_stopped();
+    if !dragging || response.drag_started() {
+        ui.data_mut(|d| {
+            d.remove::<BoxDrag>(box_id);
+            d.remove::<GroupDrag>(group_id);
+        });
+    }
+
     if response.drag_started() {
         let origin = ui.input(|i| i.pointer.press_origin());
         let hit = origin.and_then(|p| hit_test(geom, top_pitch, notes, p).map(|h| (p, h)));
