@@ -250,10 +250,18 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Sub Bass",
         kind: Kind::Bass,
-        engine: Engine::Analog(Analog { osc1: Wave::Sine, osc2: Wave::Triangle, osc_mix: 0.2, ..BASE_ANALOG }),
+        // A sine with a softer triangle an octave up. Laptop speakers play little of a sine this
+        // low; the octave and its overtones are what they carry.
+        engine: Engine::Analog(Analog {
+            osc1: Wave::Sine,
+            osc2: Wave::Triangle,
+            osc2_semitones: 12.0,
+            osc_mix: 0.45,
+            ..BASE_ANALOG
+        }),
         cutoff_hz: 800.0,
         amp_env: env(0.005, 0.2, 0.9, 0.12),
-        gain: 0.204,
+        gain: 0.253,
         ..BASE
     },
     SynthPreset {
@@ -344,10 +352,10 @@ const LIBRARY: &[SynthPreset] = &[
         engine: Engine::Analog(Analog { osc1: Wave::Sine, osc2: Wave::Triangle, osc_mix: 0.15, ..BASE_ANALOG }),
         cutoff_hz: 2_000.0,
         amp_env: env(0.002, 1.5, 0.3, 0.25),
-        drive: 0.35,
+        drive: 0.6,
         pitch_drop: PitchDrop { semitones: 12.0, time: 0.07 },
         glide: 0.04,
-        gain: 0.251,
+        gain: 0.221,
         ..BASE
     },
     // Keys

@@ -83,6 +83,7 @@ fn open_hat() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::test_util::laptop_speaker_db;
 
     const SR: f32 = 48_000.0;
 
@@ -134,6 +135,26 @@ mod tests {
             }
         }
         assert!(off.is_empty(), "closed hat against clap: {off:?}");
+    }
+
+    #[test]
+    fn low_tom_carries_on_laptop_speakers() {
+        // A low tom is mostly a sine at 80–110 Hz, which laptop speakers barely play. Its pitch
+        // sweep and drive put enough of it higher up to land within 3 dB of the high tom there.
+        let mut off = vec![];
+        for (k, kit) in kits().iter().enumerate() {
+            let heard = |drum: u8| {
+                let mut tr = DrumTrack::new(SR);
+                tr.set_kit(k);
+                tr.trigger(drum, 0.8);
+                laptop_speaker_db(&render(&mut tr, 0.2), SR)
+            };
+            let diff = heard(5) - heard(6);
+            if diff < -3.0 {
+                off.push(format!("{} {diff:+.1} dB", kit.name));
+            }
+        }
+        assert!(off.is_empty(), "low tom against high tom on laptop speakers: {off:?}");
     }
 
     #[test]

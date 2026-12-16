@@ -279,7 +279,7 @@ mod tests {
     use super::*;
     use super::super::presets::{Analog, BASE, BASE_ANALOG, BASE_FM, Engine, Fm, Kind, PitchDrop, env};
     use crate::audio::dsp::osc::Wave;
-    use crate::audio::test_util::{brightness, fingerprint, zero_crossings};
+    use crate::audio::test_util::{brightness, fingerprint, laptop_speaker_db, zero_crossings};
     use crate::project::{LfoSync, LfoTrigger, LfoWave, TrackParams};
     use TrackId::{Bass, Chords, Lead};
 
@@ -1230,6 +1230,33 @@ mod tests {
             let db = 20.0 * (l / median).log10();
             assert!(db.abs() <= 4.0, "{} is {db:.1} dB from the median", library()[idx].name);
         }
+    }
+
+    #[test]
+    fn every_bass_sound_carries_on_laptop_speakers() {
+        // The Bass track plays from C2 (65 Hz) by default, and laptop speakers play little of a
+        // pure sine that low. Each bass sound needs enough overtones to land within 6 dB of the
+        // middle bass sound there.
+        let levels: Vec<(&str, f32)> = library()
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.kind == Kind::Bass)
+            .map(|(idx, p)| {
+                let mut tr = SynthTrack::new(Bass, SR);
+                tr.set_preset(idx);
+                tr.note_on(36, 0.8);
+                (p.name, laptop_speaker_db(&render(&mut tr, 0.5), SR))
+            })
+            .collect();
+        let mut sorted: Vec<f32> = levels.iter().map(|(_, db)| *db).collect();
+        sorted.sort_by(f32::total_cmp);
+        let median = sorted[sorted.len() / 2];
+        let quiet: Vec<String> = levels
+            .iter()
+            .filter(|(_, db)| *db < median - 6.0)
+            .map(|(name, db)| format!("{name} {:+.1} dB", db - median))
+            .collect();
+        assert!(quiet.is_empty(), "too quiet on laptop speakers: {quiet:?}");
     }
 
     #[test]
