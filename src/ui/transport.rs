@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, Color32, ComboBox, RichText};
 
+use super::COMMAND_KEY;
 use super::knob::knob;
 use crate::audio::device::DeviceInfo;
 use crate::audio::engine::LIMITER_LOOKAHEAD_S;
@@ -42,10 +43,10 @@ pub fn transport_bar(
             ui.checkbox(&mut session.project.quantize, "Quantize");
         });
         ui.vertical(|ui| {
-            if ui.button("Save").on_hover_text("Cmd+S").clicked() {
+            if ui.button("Save").on_hover_text(format!("{COMMAND_KEY}+S")).clicked() {
                 request = Some(UiRequest::Save);
             }
-            if ui.button("Open").on_hover_text("Cmd+O").clicked() {
+            if ui.button("Open").on_hover_text(format!("{COMMAND_KEY}+O")).clicked() {
                 request = Some(UiRequest::Open);
             }
         });

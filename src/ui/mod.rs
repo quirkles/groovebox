@@ -12,6 +12,9 @@ mod transport;
 pub use app::GrooveboxApp;
 pub use note_grid::NoteEdit;
 
+/// The key shortcuts are held with: Cmd on a Mac, Ctrl elsewhere (egui maps them the same way).
+pub(crate) const COMMAND_KEY: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+
 /// The window's options. `snapshot` opens it without taking keyboard focus.
 pub fn native_options(snapshot: bool) -> eframe::NativeOptions {
     let mut viewport = eframe::egui::ViewportBuilder::default().with_inner_size([1200.0, 760.0]).with_title("Groovebox");

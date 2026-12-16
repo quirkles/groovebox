@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 
 use eframe::egui::{self, ComboBox, RichText};
 
+use super::COMMAND_KEY;
 use super::knob::knob;
 use super::pages::{INSERT_MIX, KnobSpec, LFO_RATE, Page, engine_labels, insert_labels, knob_rows, pages_for};
 use crate::audio::drums::kits;
@@ -71,7 +72,7 @@ pub fn track_panel(ui: &mut egui::Ui, session: &mut Session) {
         ui.checkbox(&mut session.project.chord_mode, "Chord mode (one key plays a triad)");
     }
     ui.add_space(6.0);
-    if ui.button("Clear track").on_hover_text("Undo with Cmd+Z").clicked() {
+    if ui.button("Clear track").on_hover_text(format!("Undo with {COMMAND_KEY}+Z")).clicked() {
         session.clear_track(track);
     }
 }
