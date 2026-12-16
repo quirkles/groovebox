@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::sound::{INSERT_TYPES, InsertType, LfoSync, LfoTrigger, LfoWave};
+
 use super::history::NoteState;
 use crate::music::scale::Scale;
 use crate::music::timing::{TICKS_PER_BAR, TICKS_PER_STEP};
@@ -151,8 +153,9 @@ impl DelayTime {
     }
 }
 
-/// Knob values for one track. All 0..=1 except `filter` (−1..=1).
-/// `attack`, `release`, `tune` and `decay` at 0.5 leave the preset as designed.
+/// Knob values for one track. All 0..=1 except `filter`, `env_filter` and `env_pitch` (−1..=1).
+/// `attack`, `release`, `tune`, `decay`, `cutoff`, `resonance` and `sustain` at 0.5 leave the
+/// preset as designed; every amount and send at 0 and the insert Off leave the sound untouched.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TrackParams {
@@ -163,8 +166,38 @@ pub struct TrackParams {
     pub attack: f32,
     pub release: f32,
     pub tune: f32,
+    /// Drum decay, and the synth envelope's decay.
     pub decay: f32,
     pub muted: bool,
+    /// The synth's own low-pass filter, relative to the preset.
+    pub cutoff: f32,
+    pub resonance: f32,
+    pub sustain: f32,
+    /// How far the envelope moves the cutoff (±4 octaves) and the pitch (±12 semitones).
+    pub env_filter: f32,
+    pub env_pitch: f32,
+    /// The LFO's own speed, used when `lfo_sync` is Off.
+    pub lfo_rate: f32,
+    pub lfo_sync: LfoSync,
+    pub lfo_wave: LfoWave,
+    pub lfo_trigger: LfoTrigger,
+    /// How far the LFO moves pitch (±2 semitones), cutoff (±3 octaves) and volume.
+    pub lfo_pitch: f32,
+    pub lfo_filter: f32,
+    pub lfo_volume: f32,
+    pub insert: InsertType,
+    /// Knobs A, B and C for every insert type, so each type keeps its own settings.
+    pub insert_knobs: [[f32; 3]; INSERT_TYPES],
+    pub insert_mix: f32,
+    /// Send to the global chorus.
+    pub chorus: f32,
+}
+
+impl TrackParams {
+    /// Knobs A, B and C of the insert type in use.
+    pub fn active_insert_knobs(&self) -> [f32; 3] {
+        self.insert_knobs[self.insert.index()]
+    }
 }
 
 impl Default for TrackParams {
@@ -179,6 +212,22 @@ impl Default for TrackParams {
             tune: 0.5,
             decay: 0.5,
             muted: false,
+            cutoff: 0.5,
+            resonance: 0.5,
+            sustain: 0.5,
+            env_filter: 0.0,
+            env_pitch: 0.0,
+            lfo_rate: 0.5,
+            lfo_sync: LfoSync::Off,
+            lfo_wave: LfoWave::Sine,
+            lfo_trigger: LfoTrigger::Free,
+            lfo_pitch: 0.0,
+            lfo_filter: 0.0,
+            lfo_volume: 0.0,
+            insert: InsertType::Off,
+            insert_knobs: InsertType::ALL.map(InsertType::default_knobs),
+            insert_mix: 1.0,
+            chorus: 0.0,
         }
     }
 }

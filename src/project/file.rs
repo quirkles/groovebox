@@ -70,12 +70,39 @@ fn sanitize_params(p: &mut TrackParams) {
     p.release = clamp(p.release, 0.0, 1.0, d.release);
     p.tune = clamp(p.tune, 0.0, 1.0, d.tune);
     p.decay = clamp(p.decay, 0.0, 1.0, d.decay);
+    for (value, default) in [
+        (&mut p.cutoff, d.cutoff),
+        (&mut p.resonance, d.resonance),
+        (&mut p.sustain, d.sustain),
+        (&mut p.lfo_rate, d.lfo_rate),
+        (&mut p.lfo_pitch, d.lfo_pitch),
+        (&mut p.lfo_filter, d.lfo_filter),
+        (&mut p.lfo_volume, d.lfo_volume),
+        (&mut p.insert_mix, d.insert_mix),
+        (&mut p.chorus, d.chorus),
+    ] {
+        *value = clamp(*value, 0.0, 1.0, default);
+    }
+    p.env_filter = clamp(p.env_filter, -1.0, 1.0, d.env_filter);
+    p.env_pitch = clamp(p.env_pitch, -1.0, 1.0, d.env_pitch);
+    for (knobs, defaults) in p.insert_knobs.iter_mut().zip(d.insert_knobs) {
+        for (k, default) in knobs.iter_mut().zip(defaults) {
+            *k = clamp(*k, 0.0, 1.0, default);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::project::model::Note;
+    use crate::project::sound::{InsertType, LfoSync, LfoTrigger, LfoWave};
+
+    fn load_json(v: &serde_json::Value) -> Project {
+        let (_dir, path) = temp();
+        std::fs::write(&path, v.to_string()).unwrap();
+        load(&path).unwrap()
+    }
 
     fn temp() -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -157,5 +184,83 @@ mod tests {
         assert_eq!(p.tracks[2].preset, 0);
         assert!(p.tracks[3].pattern.notes().is_empty());
         assert_eq!(p.fx.master, 0.8);
+    }
+
+    #[test]
+    fn new_sound_fields_default_to_todays_sound() {
+        let p = TrackParams::default();
+        assert_eq!((p.cutoff, p.resonance, p.sustain), (0.5, 0.5, 0.5));
+        assert_eq!(
+            (p.env_filter, p.env_pitch, p.lfo_pitch, p.lfo_filter, p.lfo_volume, p.chorus),
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            (p.insert, p.insert_mix, p.lfo_sync, p.lfo_trigger, p.lfo_wave),
+            (InsertType::Off, 1.0, LfoSync::Off, LfoTrigger::Free, LfoWave::Sine)
+        );
+        assert_eq!(p.insert_knobs[InsertType::Crush.index()], [0.6, 0.4, 1.0]);
+    }
+
+    #[test]
+    fn old_files_load_with_default_sound_fields() {
+        let mut v = serde_json::to_value(Project::default()).unwrap();
+        let params = v["tracks"][0]["params"].as_object_mut().unwrap();
+        for key in [
+            "cutoff", "resonance", "sustain", "env_filter", "env_pitch", "lfo_rate", "lfo_sync", "lfo_wave",
+            "lfo_trigger", "lfo_pitch", "lfo_filter", "lfo_volume", "insert", "insert_knobs", "insert_mix", "chorus",
+        ] {
+            assert!(params.remove(key).is_some(), "{key} should exist");
+        }
+        assert_eq!(load_json(&v).tracks[0].params, Project::default().tracks[0].params);
+    }
+
+    #[test]
+    fn sound_fields_round_trip() {
+        let (_dir, path) = temp();
+        let mut p = Project::default();
+        let params = &mut p.tracks[2].params;
+        params.lfo_sync = LfoSync::Sixteenth;
+        params.lfo_wave = LfoWave::SampleHold;
+        params.insert = InsertType::Fuzz;
+        params.insert_knobs[InsertType::Fuzz.index()][0] = 0.9;
+        params.env_pitch = -0.5;
+        params.chorus = 0.3;
+        save(&p, &path).unwrap();
+        assert_eq!(load(&path).unwrap(), p);
+    }
+
+    #[test]
+    fn unknown_sound_names_fall_back() {
+        let mut v = serde_json::to_value(Project::default()).unwrap();
+        let params = &mut v["tracks"][1]["params"];
+        params["lfo_sync"] = "Bogus".into();
+        params["lfo_wave"] = "Bogus".into();
+        params["lfo_trigger"] = "Bogus".into();
+        params["insert"] = "Reverse".into();
+        let p = load_json(&v).tracks[1].params;
+        assert_eq!((p.lfo_sync, p.lfo_wave, p.lfo_trigger, p.insert), (LfoSync::Off, LfoWave::Sine, LfoTrigger::Free, InsertType::Off));
+    }
+
+    #[test]
+    fn each_insert_type_keeps_its_own_knobs() {
+        let mut p = TrackParams { insert: InsertType::Fuzz, ..TrackParams::default() };
+        p.insert_knobs[InsertType::Fuzz.index()] = [0.9, 0.2, 0.4];
+        p.insert = InsertType::Crush;
+        assert_eq!(p.active_insert_knobs(), InsertType::Crush.default_knobs());
+        p.insert = InsertType::Fuzz;
+        assert_eq!(p.active_insert_knobs(), [0.9, 0.2, 0.4]);
+    }
+
+    #[test]
+    fn out_of_range_sound_values_are_clamped() {
+        let mut v = serde_json::to_value(Project::default()).unwrap();
+        let params = &mut v["tracks"][0]["params"];
+        params["env_filter"] = 3.0.into();
+        params["env_pitch"] = (-9.0).into();
+        params["cutoff"] = 7.0.into();
+        params["insert_knobs"][1][2] = (-2.0).into();
+        params["insert_mix"] = 5.0.into();
+        let p = load_json(&v).tracks[0].params;
+        assert_eq!((p.env_filter, p.env_pitch, p.cutoff, p.insert_knobs[1][2], p.insert_mix), (1.0, -1.0, 1.0, 0.0, 1.0));
     }
 }
