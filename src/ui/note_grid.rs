@@ -1,19 +1,21 @@
 //! The note grid for synth tracks: three octaves of rows, one column per 1/16 step.
 //! Click to add, right-click or Cmd-click to delete, drag to move, drag the right edge to resize.
+//! Drag from an empty spot to box-select; drag a selected note to move the whole selection.
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use super::drum_grid::{BAR_LINE, PLAYHEAD};
 use super::grid_geom::GridGeom;
 use super::transport::NOTE_NAMES;
 use crate::music::scale::{Scale, in_scale};
 use crate::music::timing::{TICKS_PER_BAR, TICKS_PER_QUARTER, TICKS_PER_STEP};
+use crate::project::selection::NoteKey;
 use crate::project::{Note, Pattern};
 
 /// The last few pixels of a note grab its length instead of the note.
 const EDGE_PX: f32 = 6.0;
 const ROWS: u32 = 36;
-const LABEL_W: f32 = 44.0;
+pub const LABEL_W: f32 = 44.0;
 const MIN_ROW_H: f32 = 12.0;
 
 const ROW_WHITE: Color32 = Color32::from_gray(40);
@@ -22,6 +24,18 @@ const ROW_IN_KEY: Color32 = Color32::from_rgb(48, 52, 62);
 const ROOT_MARK: Color32 = Color32::from_rgb(90, 140, 220);
 const NOTE: Color32 = Color32::from_rgb(230, 150, 60);
 const NOTE_OUT_OF_KEY: Color32 = Color32::from_rgb(220, 70, 70);
+pub const SELECTED_OUTLINE: Color32 = Color32::WHITE;
+pub const BOX_FILL: Color32 = Color32::from_rgba_premultiplied(30, 45, 70, 60);
+pub const BOX_EDGE: Color32 = Color32::from_rgb(120, 170, 255);
+
+/// What the grid did this frame.
+pub struct NoteGridOutput {
+    pub edits: Vec<NoteEdit>,
+    /// A new selection (empty clears it).
+    pub select: Option<Vec<NoteKey>>,
+    /// The bar under the pointer, for Cmd+V.
+    pub hovered_bar: Option<u32>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NoteHit {
@@ -63,6 +77,39 @@ pub fn hit_test(geom: &GridGeom, top_pitch: u8, notes: &[Note], pos: Pos2) -> Op
     Some(NoteHit::Empty { step: col, pitch })
 }
 
+/// Keys of the notes whose drawn rectangle `area` touches. Notes outside the visible rows never count.
+pub fn notes_in_box(geom: &GridGeom, top_pitch: u8, notes: &[Note], area: Rect) -> Vec<NoteKey> {
+    notes
+        .iter()
+        .filter(|n| n.pitch <= top_pitch && ((top_pitch - n.pitch) as u32) < geom.rows)
+        .filter(|n| note_rect(geom, top_pitch, n).intersects(area))
+        .map(|n| (n.start, n.pitch))
+        .collect()
+}
+
+/// Where a visible note is drawn.
+fn note_rect(geom: &GridGeom, top_pitch: u8, note: &Note) -> Rect {
+    let row = geom.cell_rect(0, (top_pitch - note.pitch) as u32);
+    let x0 = geom.x_for_tick(note.start as f64);
+    let x1 = geom.x_for_tick((note.start + note.len) as f64);
+    Rect::from_min_max(pos2(x0 + 1.0, row.min.y + 1.0), pos2(x1 - 1.0, row.max.y - 1.0))
+}
+
+/// A box selection being dragged out, kept in egui's temp memory between frames.
+#[derive(Clone, Copy, Debug)]
+pub struct BoxDrag {
+    pub origin: Pos2,
+    pub current: Pos2,
+}
+
+/// The selection being dragged: the cell it was grabbed in and the last offset sent.
+#[derive(Clone, Copy, Debug)]
+struct GroupDrag {
+    grab: (i32, i32),
+    last: (i32, i32),
+    begun: bool,
+}
+
 /// A drag in progress, kept in egui's temp memory between frames.
 #[derive(Clone, Copy, Debug)]
 struct Drag {
@@ -81,6 +128,7 @@ enum DragMode {
     Resize,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn note_grid(
     ui: &mut egui::Ui,
     pattern: &Pattern,
@@ -89,7 +137,8 @@ pub fn note_grid(
     scale: Scale,
     octave: i8,
     playhead: Option<f64>,
-) -> Vec<NoteEdit> {
+    selected: &[NoteKey],
+) -> NoteGridOutput {
     let notes = pattern.notes();
     let low = 12 * octave.clamp(0, 7) as u8;
     let top_pitch = low + (ROWS - 1) as u8;
@@ -150,14 +199,14 @@ pub fn note_grid(
             below += 1;
             continue;
         }
-        let row = geom.cell_rect(0, (top_pitch - note.pitch) as u32);
-        let x0 = geom.x_for_tick(note.start as f64);
-        let x1 = geom.x_for_tick((note.start + note.len) as f64);
-        let rect = Rect::from_min_max(pos2(x0 + 1.0, row.min.y + 1.0), pos2(x1 - 1.0, row.max.y - 1.0));
+        let rect = note_rect(&geom, top_pitch, note);
         let color = if out_of_key(note.pitch) { NOTE_OUT_OF_KEY } else { NOTE };
         painter.rect_filled(rect, 3.0, color);
-        let edge = Rect::from_min_max(pos2((x1 - EDGE_PX).max(x0 + 1.0), rect.min.y), rect.max);
+        let edge = Rect::from_min_max(pos2((rect.max.x + 1.0 - EDGE_PX).max(rect.min.x), rect.min.y), rect.max);
         painter.rect_filled(edge, 3.0, color.gamma_multiply(0.7));
+        if selected.contains(&(note.start, note.pitch)) {
+            painter.rect_stroke(rect, 3.0, Stroke::new(2.0, SELECTED_OUTLINE), StrokeKind::Inside);
+        }
     }
     let hint = |n: usize, dir: &str| format!("{n} note{} {dir} — change octave with Z / X", if n == 1 { "" } else { "s" });
     if above > 0 {
@@ -172,11 +221,27 @@ pub fn note_grid(
         painter.line_segment([pos2(x, geom.rect.min.y), pos2(x, geom.rect.max.y)], Stroke::new(2.0, PLAYHEAD));
     }
 
-    let mut edits = Vec::new();
-    handle_pointer(ui, &response, &geom, top_pitch, notes, loop_ticks, &mut edits);
-    edits
+    let mut out = NoteGridOutput {
+        edits: Vec::new(),
+        select: None,
+        hovered_bar: response.hover_pos().filter(|p| geom.rect.contains(*p)).and_then(|p| geom.bar_at(p.x)),
+    };
+    handle_pointer(ui, &response, &geom, top_pitch, notes, loop_ticks, selected, &mut out);
+    if let Some(b) = ui.data(|d| d.get_temp::<BoxDrag>(response.id.with("box"))) {
+        let area = Rect::from_two_pos(b.origin, b.current);
+        painter.rect_filled(area, 2.0, BOX_FILL);
+        painter.rect_stroke(area, 2.0, Stroke::new(1.0, BOX_EDGE), StrokeKind::Inside);
+    }
+    out
 }
 
+/// The (column, row) under `pos`, held inside the grid.
+fn cell_clamped(geom: &GridGeom, pos: Pos2) -> (i32, i32) {
+    let (col, row) = geom.cell_at(geom.rect.clamp(pos)).unwrap_or((0, 0));
+    (col as i32, row as i32)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn handle_pointer(
     ui: &egui::Ui,
     response: &egui::Response,
@@ -184,15 +249,34 @@ fn handle_pointer(
     top_pitch: u8,
     notes: &[Note],
     loop_ticks: u32,
-    edits: &mut Vec<NoteEdit>,
+    selected: &[NoteKey],
+    out: &mut NoteGridOutput,
 ) {
     let drag_id = response.id.with("drag");
+    let box_id = response.id.with("box");
+    let group_id = response.id.with("group");
     let command = ui.input(|i| i.modifiers.command);
+    let is_selected = |i: usize| selected.contains(&(notes[i].start, notes[i].pitch));
 
     if response.drag_started() {
         let origin = ui.input(|i| i.pointer.press_origin());
         let hit = origin.and_then(|p| hit_test(geom, top_pitch, notes, p).map(|h| (p, h)));
+        match hit {
+            Some((p, NoteHit::Body(i))) if is_selected(i) => {
+                let grab = cell_clamped(geom, p);
+                ui.data_mut(|d| d.insert_temp(group_id, GroupDrag { grab, last: (0, 0), begun: false }));
+            }
+            Some((p, NoteHit::Empty { .. })) => {
+                ui.data_mut(|d| d.insert_temp(box_id, BoxDrag { origin: p, current: p }));
+            }
+            Some((_, NoteHit::Body(i) | NoteHit::RightEdge(i))) if !is_selected(i) && !selected.is_empty() => {
+                // Grabbing a note outside the selection works on that note alone.
+                out.select = Some(Vec::new());
+            }
+            _ => {}
+        }
         let drag = match hit {
+            Some((_, NoteHit::Body(i))) if is_selected(i) => None,
             Some((p, NoteHit::Body(i))) => {
                 let n = notes[i];
                 let grab_steps = geom.cell_at(p).map_or(0, |(col, _)| col as i32 - (n.start / TICKS_PER_STEP) as i32);
@@ -241,16 +325,49 @@ fn handle_pointer(
         };
         if let Some(edit) = edit {
             if !drag.begun {
-                edits.push(NoteEdit::BeginDrag);
+                out.edits.push(NoteEdit::BeginDrag);
                 drag.begun = true;
             }
-            edits.push(edit);
+            out.edits.push(edit);
         }
         ui.data_mut(|d| d.insert_temp(drag_id, drag));
     }
 
+    if response.dragged()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        if let Some(mut b) = ui.data(|d| d.get_temp::<BoxDrag>(box_id)) {
+            b.current = geom.rect.clamp(pos);
+            ui.data_mut(|d| d.insert_temp(box_id, b));
+        }
+        if let Some(mut g) = ui.data(|d| d.get_temp::<GroupDrag>(group_id)) {
+            let (col, row) = cell_clamped(geom, pos);
+            // Rows run downwards from the top pitch, so moving down lowers the pitch.
+            let offset = (col - g.grab.0, g.grab.1 - row);
+            if offset != g.last {
+                if !g.begun {
+                    out.edits.push(NoteEdit::BeginSelectionDrag);
+                    g.begun = true;
+                }
+                out.edits.push(NoteEdit::MoveSelection { d_steps: offset.0, d_pitch: offset.1 });
+                g.last = offset;
+            }
+            ui.data_mut(|d| d.insert_temp(group_id, g));
+        }
+    }
+
     if response.drag_stopped() {
         ui.data_mut(|d| d.remove::<Drag>(drag_id));
+        if let Some(b) = ui.data(|d| d.get_temp::<BoxDrag>(box_id)) {
+            out.select = Some(notes_in_box(geom, top_pitch, notes, Rect::from_two_pos(b.origin, b.current)));
+            ui.data_mut(|d| d.remove::<BoxDrag>(box_id));
+        }
+        if let Some(g) = ui.data(|d| d.get_temp::<GroupDrag>(group_id)) {
+            if g.begun {
+                out.edits.push(NoteEdit::EndSelectionDrag);
+            }
+            ui.data_mut(|d| d.remove::<GroupDrag>(group_id));
+        }
     }
 
     let delete_at = |p: Pos2| match hit_test(geom, top_pitch, notes, p) {
@@ -264,16 +381,21 @@ fn handle_pointer(
             delete_at(p)
         } else {
             match hit_test(geom, top_pitch, notes, p) {
+                // With something selected, a click on an empty spot just deselects.
+                Some(NoteHit::Empty { .. }) if !selected.is_empty() => {
+                    out.select = Some(Vec::new());
+                    None
+                }
                 Some(NoteHit::Empty { step, pitch }) => Some(NoteEdit::Add { start: step * TICKS_PER_STEP, pitch }),
                 _ => None,
             }
         };
-        edits.extend(edit);
+        out.edits.extend(edit);
     }
     if response.secondary_clicked()
         && let Some(p) = response.interact_pointer_pos()
     {
-        edits.extend(delete_at(p));
+        out.edits.extend(delete_at(p));
     }
 }
 
@@ -289,5 +411,19 @@ mod tests {
         assert_eq!(hit_test(&g, 83, &notes, (37.0, 5.0).into()), Some(NoteHit::RightEdge(0)));
         assert_eq!(hit_test(&g, 83, &notes, (5.0, 15.0).into()), Some(NoteHit::Empty { step: 0, pitch: 82 }));
         assert_eq!(hit_test(&g, 83, &notes, (400.0, 5.0).into()), None);
+    }
+
+    #[test]
+    fn box_selects_notes_it_touches_and_ignores_off_screen_ones() {
+        let g = GridGeom { rect: egui::Rect::from_min_max((0.0, 0.0).into(), (320.0, 360.0).into()), cols: 32, rows: 36 };
+        let notes = [
+            Note { start: 48, len: 48, pitch: 83, velocity: 0.8 },  // x 20–40, row 0
+            Note { start: 240, len: 24, pitch: 80, velocity: 0.8 }, // x 100–110, row 3
+            Note { start: 0, len: 24, pitch: 90, velocity: 0.8 },   // above the visible rows
+            Note { start: 0, len: 24, pitch: 40, velocity: 0.8 },   // below them
+        ];
+        let small = egui::Rect::from_min_max((15.0, 0.0).into(), (25.0, 5.0).into());
+        assert_eq!(notes_in_box(&g, 83, &notes, small), [(48, 83)]);
+        assert_eq!(notes_in_box(&g, 83, &notes, g.rect), [(48, 83), (240, 80)]);
     }
 }

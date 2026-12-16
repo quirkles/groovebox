@@ -2,7 +2,7 @@
 
 use eframe::egui::{Pos2, Rect};
 
-use crate::music::timing::TICKS_PER_STEP;
+use crate::music::timing::{STEPS_PER_BAR, TICKS_PER_STEP};
 
 #[derive(Clone, Copy, Debug)]
 pub struct GridGeom {
@@ -34,6 +34,15 @@ impl GridGeom {
     pub fn cell_rect(&self, col: u32, row: u32) -> Rect {
         let min = self.rect.min + egui_vec(col as f32 * self.cell_w(), row as f32 * self.cell_h());
         Rect::from_min_size(min, egui_vec(self.cell_w(), self.cell_h()))
+    }
+
+    /// The bar (16 columns) under `x`, or None outside the grid's width.
+    pub fn bar_at(&self, x: f32) -> Option<u32> {
+        if x < self.rect.min.x || x > self.rect.max.x {
+            return None;
+        }
+        let col = (((x - self.rect.min.x) / self.cell_w()) as u32).min(self.cols - 1);
+        Some(col / STEPS_PER_BAR)
     }
 
     /// One column per step.
@@ -74,5 +83,14 @@ mod tests {
     fn cell_rect_round_trips() {
         let g = g();
         assert_eq!(g.cell_at(g.cell_rect(3, 5).center()), Some((3, 5)));
+    }
+
+    #[test]
+    fn bar_at_maps_x_to_bars() {
+        let g = GridGeom { rect: Rect::from_min_max((0.0, 0.0).into(), (320.0, 80.0).into()), cols: 32, rows: 8 };
+        assert_eq!(g.bar_at(5.0), Some(0));
+        assert_eq!(g.bar_at(165.0), Some(1));
+        assert_eq!(g.bar_at(400.0), None);
+        assert_eq!(g.bar_at(-1.0), None);
     }
 }

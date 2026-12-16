@@ -4,14 +4,16 @@ use std::time::Instant;
 
 use eframe::egui::{self, Event};
 
+use super::bar_strip::bar_strip;
 use super::drum_grid::drum_grid;
-use super::note_grid::note_grid;
+use super::note_grid::{LABEL_W as NOTE_LABEL_W, note_grid};
 use super::snapshot::Snapshot;
 use super::tracks::{page_id, track_panel};
 use super::transport::transport_bar;
 use crate::audio::device::AudioHandle;
 use crate::audio::protocol::AudioCommand;
 use crate::input::swallows;
+use crate::music::timing::TICKS_PER_STEP;
 use crate::project::file::FILE_EXTENSION;
 use crate::project::{Project, TrackId};
 use crate::session::{Session, UiRequest};
@@ -144,15 +146,26 @@ impl eframe::App for GrooveboxApp {
                 if let Some((step, drum)) = drum_grid(ui, pattern, loop_ticks, grid_playhead) {
                     session.drum_cell_clicked(step, drum);
                 }
+                session.paste_bar = None;
             } else {
                 let track = session.selected;
                 let (root, scale) = (session.project.root, session.project.scale);
                 let octave = session.live.octave(track);
+                let cols = loop_ticks / TICKS_PER_STEP;
+                let strip = bar_strip(ui, NOTE_LABEL_W, cols, &session.selected_bars(), session.has_clipboard());
+                let selected = session.selected_keys();
                 let pattern = &session.project.track(track).pattern;
-                let edits = note_grid(ui, pattern, loop_ticks, root, scale, octave, grid_playhead);
-                for edit in edits {
+                let grid = note_grid(ui, pattern, loop_ticks, root, scale, octave, grid_playhead, &selected);
+                if let Some((bar, shift)) = strip.clicked {
+                    session.click_bar(bar, shift);
+                }
+                if let Some(keys) = grid.select {
+                    session.select_keys(keys);
+                }
+                for edit in grid.edits {
                     session.apply_note_edit(track, edit);
                 }
+                session.paste_bar = strip.hovered_bar.or(grid.hovered_bar);
             }
         });
 

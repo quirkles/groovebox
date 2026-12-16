@@ -1,4 +1,5 @@
 mod app;
+mod bar_strip;
 mod drum_grid;
 mod grid_geom;
 mod knob;
