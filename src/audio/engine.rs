@@ -8,8 +8,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use fundsp::prelude32::{AudioUnit, limiter_stereo, reverb_stereo};
 
 use super::drums::DrumTrack;
+use super::dsp::chorus::StereoChorus;
 use super::dsp::delay::{StereoDelay, delay_samples};
 use super::dsp::filter::TrackFilter;
+use super::dsp::insert::Insert;
+use super::dsp::smooth::Smoothed;
 use super::metronome::Metronome;
 use super::params::{FilterMode, filter_mode, volume_gain};
 use super::protocol::{AudioCommand, AudioEvent};
@@ -24,6 +27,31 @@ pub const LIMITER_LOOKAHEAD_S: f32 = 0.001;
 /// How much of the delay's output also goes into the reverb.
 const DELAY_INTO_REVERB: f32 = 0.3;
 
+/// Volume and send moves glide over about this long, so they never click.
+const LEVEL_SMOOTH_S: f32 = 0.01;
+
+/// A track's volume and send knobs, smoothed.
+struct TrackLevels {
+    volume: Smoothed,
+    reverb: Smoothed,
+    delay: Smoothed,
+    chorus: Smoothed,
+}
+
+impl TrackLevels {
+    fn new(p: &TrackParams, sample_rate: f32) -> Self {
+        let s = |v| Smoothed::new(v, LEVEL_SMOOTH_S, sample_rate);
+        TrackLevels { volume: s(p.volume), reverb: s(p.reverb), delay: s(p.delay), chorus: s(p.chorus) }
+    }
+
+    fn set(&mut self, p: &TrackParams) {
+        self.volume.set(p.volume);
+        self.reverb.set(p.reverb);
+        self.delay.set(p.delay);
+        self.chorus.set(p.chorus);
+    }
+}
+
 pub struct Engine {
     sample_rate: f32,
     commands: rtrb::Consumer<AudioCommand>,
@@ -37,6 +65,9 @@ pub struct Engine {
     drums: DrumTrack,
     click: Metronome,
     filters: [TrackFilter; 4],
+    inserts: [Insert; 4],
+    levels: [TrackLevels; 4],
+    chorus: StereoChorus,
     delay: StereoDelay,
     reverb: Box<dyn AudioUnit>,
     limiter: Box<dyn AudioUnit>,
@@ -76,6 +107,9 @@ impl Engine {
             drums: DrumTrack::new(sample_rate),
             click: Metronome::new(sample_rate),
             filters: [TrackFilter::default(); 4],
+            inserts: [(); 4].map(|_| Insert::new(sample_rate)),
+            levels: params.map(|p| TrackLevels::new(&p, sample_rate)),
+            chorus: StereoChorus::new(sample_rate),
             delay: StereoDelay::new(sample_rate),
             reverb,
             limiter,
@@ -95,6 +129,11 @@ impl Engine {
         self.drain_commands();
 
         let frames = out.len() / channels;
+        // Beat-synced LFOs line up with where the transport is at the start of this block.
+        let tick = self.seq.is_playing().then(|| self.seq.abs_tick());
+        for s in &mut self.synths {
+            s.sync_lfo(tick);
+        }
         self.scratch.clear();
         let muted = self.params.map(|p| p.muted);
         self.seq.advance(frames, &self.patterns, muted, self.metronome, &mut self.scratch);
@@ -164,12 +203,17 @@ impl Engine {
                 AudioCommand::SetTempo(bpm) => {
                     self.bpm = bpm;
                     self.seq.set_tempo(bpm);
+                    for s in &mut self.synths {
+                        s.set_tempo(bpm);
+                    }
                 }
                 AudioCommand::SetSwing(swing) => self.seq.set_swing(swing),
                 AudioCommand::SetTrackParams { track, params } => {
                     let i = track.index();
                     self.params[i] = params;
                     self.filter_modes[i] = filter_mode(params.filter);
+                    self.inserts[i].set(params.insert, params.active_insert_knobs(), params.insert_mix);
+                    self.levels[i].set(&params);
                     match track {
                         TrackId::Drums => self.drums.set_shape(params.tune, params.decay),
                         _ => self.synths[i].set_params(&params),
@@ -216,19 +260,22 @@ impl Engine {
 
     fn mix_frame(&mut self, delay_len: usize) -> (f32, f32) {
         let raw = [self.synths[0].render(), self.synths[1].render(), self.synths[2].render(), self.drums.render()];
-        let (mut dry, mut reverb_send, mut delay_send) = (0.0, 0.0, 0.0);
+        let (mut dry, mut reverb_send, mut delay_send, mut chorus_send) = (0.0, 0.0, 0.0, 0.0);
         for (i, &x) in raw.iter().enumerate() {
-            let p = &self.params[i];
             // Muted tracks still render so their notes keep moving and don't resume frozen.
-            if p.muted {
+            if self.params[i].muted {
                 continue;
             }
-            let s = self.filters[i].process(x, self.filter_modes[i], self.sample_rate) * volume_gain(p.volume);
+            let lv = &mut self.levels[i];
+            let x = self.inserts[i].process(x);
+            let s = self.filters[i].process(x, self.filter_modes[i], self.sample_rate) * volume_gain(lv.volume.next());
             dry += s;
-            reverb_send += s * p.reverb;
-            delay_send += s * p.delay;
+            reverb_send += s * lv.reverb.next();
+            delay_send += s * lv.delay.next();
+            chorus_send += s * lv.chorus.next();
         }
         dry += self.click.render();
+        let (cl, cr) = self.chorus.process(chorus_send);
 
         let (dl, dr) = self.delay.process(delay_send, delay_send, delay_len, self.fx.feedback);
         let reverb_in = [reverb_send + dl * DELAY_INTO_REVERB, reverb_send + dr * DELAY_INTO_REVERB];
@@ -236,7 +283,7 @@ impl Engine {
         self.reverb.tick(&reverb_in, &mut wet);
 
         let master = self.fx.master;
-        let mixed = [(dry + dl + wet[0]) * master, (dry + dr + wet[1]) * master];
+        let mixed = [(dry + dl + wet[0] + cl) * master, (dry + dr + wet[1] + cr) * master];
         let mut limited = [0.0; 2];
         self.limiter.tick(&mixed, &mut limited);
         (limited[0].clamp(-1.0, 1.0), limited[1].clamp(-1.0, 1.0))
@@ -247,6 +294,8 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::audio::protocol::{COMMAND_CAPACITY, EVENT_CAPACITY};
+    use crate::audio::test_util::rms;
+    use crate::project::{InsertType, LfoSync, LfoTrigger, LfoWave};
     use crate::project::Note;
     use std::time::Instant;
     use TrackId::{Bass, Chords, Drums, Lead};
@@ -371,7 +420,26 @@ mod tests {
     #[test]
     fn output_never_exceeds_full_scale() {
         let mut r = rig();
-        let loud = TrackParams { volume: 1.0, reverb: 1.0, delay: 1.0, ..TrackParams::default() };
+        let mut loud = TrackParams {
+            volume: 1.0,
+            reverb: 1.0,
+            delay: 1.0,
+            chorus: 1.0,
+            cutoff: 1.0,
+            resonance: 1.0,
+            sustain: 1.0,
+            env_filter: 1.0,
+            env_pitch: 1.0,
+            lfo_pitch: 1.0,
+            lfo_filter: 1.0,
+            lfo_volume: 1.0,
+            lfo_rate: 1.0,
+            lfo_wave: LfoWave::SampleHold,
+            insert: InsertType::Fuzz,
+            insert_mix: 1.0,
+            ..TrackParams::default()
+        };
+        loud.insert_knobs[InsertType::Fuzz.index()] = [1.0; 3];
         for track in TrackId::ALL {
             let notes: Vec<Note> = (0..32)
                 .map(|step| {
@@ -432,5 +500,126 @@ mod tests {
         r.send(AudioCommand::Stop);
         let s = r.render(3.0, 2);
         assert!(peak(&s[s.len() - 9_600..]) < 0.001);
+    }
+
+    fn left(s: &[f32]) -> Vec<f32> {
+        s.iter().step_by(2).copied().collect()
+    }
+
+    fn window(s: &[f32], from: f32, to: f32) -> &[f32] {
+        &s[(from * SR) as usize..(to * SR) as usize]
+    }
+
+    /// Holds `pitch` on `track` with `params`, and renders `secs` of stereo.
+    fn hold(track: TrackId, pitch: u8, params: TrackParams, secs: f32) -> Vec<f32> {
+        let mut r = rig();
+        r.send(AudioCommand::SetTrackParams { track, params });
+        r.send(on(track, pitch));
+        r.render(secs, 2)
+    }
+
+    fn with_insert(kind: InsertType, knobs: [f32; 3]) -> TrackParams {
+        let mut p = TrackParams { insert: kind, ..TrackParams::default() };
+        p.insert_knobs[kind.index()] = knobs;
+        p
+    }
+
+    fn differ(a: &[f32], b: &[f32]) -> f32 {
+        let d: Vec<f32> = a.iter().zip(b).map(|(x, y)| x - y).collect();
+        rms(&d)
+    }
+
+    #[test]
+    fn chorus_send_adds_stereo_width() {
+        let dry = hold(Lead, 60, TrackParams::default(), 0.3);
+        assert!(dry.chunks(2).all(|f| f[0] == f[1]));
+        let wide = hold(Lead, 60, TrackParams { chorus: 1.0, ..TrackParams::default() }, 0.3);
+        assert!(wide.chunks(2).any(|f| (f[0] - f[1]).abs() > 1e-3));
+    }
+
+    #[test]
+    fn insert_changes_the_track() {
+        let off = hold(Bass, 36, TrackParams::default(), 0.3);
+        let fuzz = hold(Bass, 36, with_insert(InsertType::Fuzz, [1.0, 0.5, 0.5]), 0.3);
+        assert!(differ(&off, &fuzz) > 0.01);
+    }
+
+    #[test]
+    fn drums_get_the_insert() {
+        let off = hold(Drums, 0, TrackParams::default(), 0.3);
+        let crushed = hold(Drums, 0, with_insert(InsertType::Crush, [1.0; 3]), 0.3);
+        assert!(differ(&off, &crushed) > 0.01);
+    }
+
+    #[test]
+    fn volume_drop_fades_out() {
+        let mut r = rig();
+        let params = TrackParams { volume: 1.0, ..TrackParams::default() };
+        r.send(AudioCommand::SetTrackParams { track: Lead, params });
+        r.send(on(Lead, 60));
+        let before = rms(&left(&r.render(0.3, 2))[(0.29 * SR) as usize..]);
+        r.send(AudioCommand::SetTrackParams { track: Lead, params: TrackParams { volume: 0.0, ..params } });
+        let after = left(&r.render(0.06, 2));
+        // Measured after the limiter's 1 ms look-ahead, which still holds the sound from before.
+        assert!(rms(window(&after, 0.002, 0.004)) > 0.1 * before, "no instant drop");
+        assert!(rms(window(&after, 0.05, 0.06)) < 1e-4, "but silent soon after");
+    }
+
+    #[test]
+    fn synced_lfo_follows_the_playhead() {
+        let chopper = TrackParams {
+            lfo_wave: LfoWave::Square,
+            lfo_volume: 1.0,
+            lfo_sync: LfoSync::Quarter,
+            lfo_trigger: LfoTrigger::Free,
+            ..TrackParams::default()
+        };
+        // At 100 bpm a quarter note is 0.6 s: loud for 0.3 s from Play, then silent for 0.3 s,
+        // however long the LFO was already running before Play.
+        for count_in in [false, true] {
+            let mut r = rig();
+            r.send(AudioCommand::SetTempo(100.0));
+            r.send(AudioCommand::SetTrackParams { track: Lead, params: chopper });
+            r.render(0.1, 2);
+            r.send(AudioCommand::Play { count_in });
+            r.send(on(Lead, 60));
+            let s = left(&r.render(0.55, 2));
+            assert!(rms(window(&s, 0.05, 0.25)) > 0.01, "count-in {count_in}");
+            assert!(rms(window(&s, 0.35, 0.55)) < 1e-4, "count-in {count_in}");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "timing needs a release build")]
+    fn renders_faster_than_real_time() {
+        let mut r = rig();
+        let inserts = [InsertType::Chorus, InsertType::Flanger, InsertType::Fuzz, InsertType::Crush];
+        for (track, kind) in TrackId::ALL.into_iter().zip(inserts) {
+            let params = TrackParams {
+                reverb: 0.5,
+                delay: 0.5,
+                chorus: 0.5,
+                env_filter: 0.5,
+                env_pitch: 0.5,
+                lfo_pitch: 0.5,
+                lfo_filter: 0.5,
+                lfo_volume: 0.5,
+                insert: kind,
+                ..TrackParams::default()
+            };
+            r.send(AudioCommand::SetTrackParams { track, params });
+        }
+        let beat: Vec<Note> = (0..16).map(|step| Note { start: step * 24, len: 24, pitch: (step % 8) as u8, velocity: 1.0 }).collect();
+        r.send(AudioCommand::SetPattern { track: Drums, pattern: pattern(&beat) });
+        for pitch in [48, 52, 55, 59, 62, 65, 69, 72] {
+            r.send(on(Chords, pitch));
+        }
+        r.send(on(Lead, 72));
+        r.send(on(Bass, 36));
+        r.send(AudioCommand::Play { count_in: false });
+        let start = Instant::now();
+        r.render(1.0, 2);
+        let took = start.elapsed().as_secs_f32();
+        assert!(took < 0.25, "1 s of audio took {took:.3} s");
     }
 }
