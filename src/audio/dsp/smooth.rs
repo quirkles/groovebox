@@ -8,7 +8,7 @@ pub struct Smoothed {
 }
 
 impl Smoothed {
-    /// Settles about 63% of the way in `time_s`, and fully in about five times that.
+    /// Moves about 63% of the way in `time_s`, and lands exactly on the target after about nine times that.
     pub fn new(value: f32, time_s: f32, sample_rate: f32) -> Self {
         let samples = time_s * sample_rate;
         let coeff = if samples > 0.0 { 1.0 - (-1.0 / samples).exp() } else { 1.0 };
@@ -22,8 +22,9 @@ impl Smoothed {
     pub fn next(&mut self) -> f32 {
         if self.current != self.target {
             let next = self.current + (self.target - self.current) * self.coeff;
-            // Close enough, or too close for f32 to move any further: land on the target.
-            self.current = if next == self.current || (self.target - next).abs() < 1e-6 { self.target } else { next };
+            // Within 1e-4 of the way there (−80 dB for a knob), or too close for f32 to move: land on it.
+            let close = (self.target - next).abs() <= 1e-4 * self.target.abs().max(1.0);
+            self.current = if close || next == self.current { self.target } else { next };
         }
         self.current
     }
