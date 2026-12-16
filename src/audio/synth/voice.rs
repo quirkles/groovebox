@@ -8,6 +8,22 @@ use crate::audio::dsp::filter::Svf;
 use crate::audio::dsp::osc::{Noise, Osc, Wave};
 use crate::audio::params::midi_to_hz;
 
+/// What every voice of a track reads this sample: the track's envelope and knobs, and the LFO's value.
+#[derive(Clone, Copy)]
+pub(super) struct VoiceMod {
+    pub amp_env: AdsrParams,
+    /// The preset's cutoff moved by the Cutoff knob, smoothed.
+    pub cutoff_hz: f32,
+    /// Filter Q from the Resonance knob, smoothed.
+    pub resonance: f32,
+    /// At the envelope's peak: octaves added to the cutoff, semitones added to the pitch.
+    pub env_filter_oct: f32,
+    pub env_pitch_semi: f32,
+    /// This sample's LFO movement of the cutoff (octaves) and pitch (semitones).
+    pub lfo_filter_oct: f32,
+    pub lfo_pitch_semi: f32,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct SynthVoice {
     osc1: Osc,
@@ -86,7 +102,7 @@ impl SynthVoice {
         self.amp.is_idle()
     }
 
-    pub fn render(&mut self, p: &SynthPreset, amp_env: &AdsrParams, sample_rate: f32) -> f32 {
+    pub fn render(&mut self, p: &SynthPreset, m: &VoiceMod, sample_rate: f32) -> f32 {
         if self.amp.is_idle() {
             return 0.0;
         }
@@ -96,28 +112,33 @@ impl SynthVoice {
         } else {
             self.freq = self.target_freq;
         }
+        let amp = self.amp.next(&m.amp_env, sample_rate);
+        // Kept below Nyquist so the oscillators never fold over or blow up.
+        let bend = m.env_pitch_semi * amp + m.lfo_pitch_semi;
+        let freq = (self.freq * (bend / 12.0).exp2()).min(0.45 * sample_rate);
         let raw = match p.fm {
             Some(fm) => {
                 self.fm_brightness *= (-1.0 / (fm.index_decay.max(0.01) * sample_rate)).exp();
                 let index = fm.index * (0.2 + 0.8 * self.fm_brightness);
                 let modulator = (TAU * self.modulator_phase).sin();
                 let out = (TAU * self.carrier_phase + index * modulator).sin();
-                self.carrier_phase = (self.carrier_phase + self.freq / sample_rate).fract();
-                self.modulator_phase = (self.modulator_phase + fm.ratio * self.freq / sample_rate).fract();
+                self.carrier_phase = (self.carrier_phase + freq / sample_rate).fract();
+                self.modulator_phase = (self.modulator_phase + fm.ratio * freq / sample_rate).fract();
                 out
             }
             None => {
                 let ratio = 2.0f32.powf((p.osc2_semitones + p.osc2_detune_cents / 100.0) / 12.0);
-                let a = self.osc1.next(p.osc1, self.freq, sample_rate);
-                let b = self.osc2.next(p.osc2, self.freq * ratio, sample_rate);
-                let sub = self.sub.next(Wave::Sine, self.freq * 0.5, sample_rate);
+                let a = self.osc1.next(p.osc1, freq, sample_rate);
+                let b = self.osc2.next(p.osc2, (freq * ratio).min(0.45 * sample_rate), sample_rate);
+                let sub = self.sub.next(Wave::Sine, freq * 0.5, sample_rate);
                 let n = self.noise.next();
                 a * (1.0 - p.osc_mix) + b * p.osc_mix + sub * p.sub_level + n * p.noise_level
             }
         };
         let env = self.filter_env.next(&p.filter_env, sample_rate);
-        let cutoff = (p.cutoff_hz + p.filter_env_hz * env).clamp(20.0, 18_000.0);
-        let filtered = self.filter.process(raw, cutoff, p.resonance, sample_rate).low;
-        filtered * self.amp.next(amp_env, sample_rate) * self.velocity * p.gain
+        let moved = m.cutoff_hz * (m.env_filter_oct * amp + m.lfo_filter_oct).exp2();
+        let cutoff = (moved + p.filter_env_hz * env).clamp(20.0, 18_000.0);
+        let filtered = self.filter.process(raw, cutoff, m.resonance, sample_rate).low;
+        filtered * amp * self.velocity * p.gain
     }
 }

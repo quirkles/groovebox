@@ -1,10 +1,16 @@
-//! A synth track: voice allocation, poly or mono with glide, and the current preset.
+//! A synth track: voice allocation, poly or mono with glide, the current preset, and the
+//! sound-shaping knobs (envelope, Cutoff/Resonance, LFO) every voice reads.
 
 use super::presets::{SynthPreset, presets_for};
-use super::voice::SynthVoice;
+use super::voice::{SynthVoice, VoiceMod};
 use crate::audio::dsp::env::AdsrParams;
-use crate::audio::params::knob_scale;
-use crate::project::TrackId;
+use crate::audio::dsp::lfo::Lfo;
+use crate::audio::dsp::smooth::Smoothed;
+use crate::audio::params::{FLAT_Q, MAX_Q, centred, knob_scale, lfo_hz, octaves};
+use crate::project::{LfoTrigger, TrackId, TrackParams};
+
+/// Knob moves glide over about this long, so they never click.
+const SMOOTH_S: f32 = 0.01;
 
 pub const POLY_VOICES: usize = 8;
 const STACK: usize = 16;
@@ -18,8 +24,12 @@ pub struct SynthTrack {
     presets: &'static [SynthPreset],
     preset: SynthPreset,
     amp_env: AdsrParams,
-    attack_knob: f32,
-    release_knob: f32,
+    knobs: TrackParams,
+    cutoff: Smoothed,
+    resonance: Smoothed,
+    lfo: Lfo,
+    lfo_hz: f32,
+    bpm: f32,
     sample_rate: f32,
     clock: u64,
 }
@@ -41,38 +51,76 @@ impl SynthTrack {
             presets,
             preset,
             amp_env: preset.amp_env,
-            attack_knob: 0.5,
-            release_knob: 0.5,
+            knobs: TrackParams::default(),
+            cutoff: Smoothed::new(preset.cutoff_hz, SMOOTH_S, sample_rate),
+            resonance: Smoothed::new(preset.resonance, SMOOTH_S, sample_rate),
+            lfo: Lfo::new(track.index() as u32 * 7_877 + 1),
+            lfo_hz: 1.0,
+            bpm: 120.0,
             sample_rate,
             clock: 0,
         };
-        tr.update_env();
+        tr.apply_knobs();
         tr
     }
 
+    /// Knob positions stay put, so the same tweaks carry over to the new preset.
     pub fn set_preset(&mut self, idx: usize) {
         if let Some(p) = self.presets.get(idx) {
             self.preset = *p;
-            self.update_env();
+            self.apply_knobs();
         }
     }
 
-    pub fn set_shape(&mut self, attack_knob: f32, release_knob: f32) {
-        self.attack_knob = attack_knob;
-        self.release_knob = release_knob;
-        self.update_env();
+    pub fn set_params(&mut self, params: &TrackParams) {
+        self.knobs = *params;
+        self.apply_knobs();
     }
 
-    fn update_env(&mut self) {
+    pub fn set_tempo(&mut self, bpm: f32) {
+        self.bpm = bpm;
+        self.apply_knobs();
+    }
+
+    /// Called once per audio block. `Some(tick)` means playing, with the transport at `tick`:
+    /// a free-running synced LFO then lines up with the beat. Stopped, it just keeps running.
+    pub fn sync_lfo(&mut self, transport_tick: Option<f64>) {
+        if self.knobs.lfo_trigger != LfoTrigger::Free {
+            return;
+        }
+        if let (Some(ticks), Some(tick)) = (self.knobs.lfo_sync.ticks(), transport_tick) {
+            self.lfo.lock((tick / ticks as f64).rem_euclid(1.0) as f32);
+        }
+    }
+
+    /// Works out the envelope, filter and LFO speed from the preset and the knobs.
+    fn apply_knobs(&mut self) {
+        let (k, p) = (&self.knobs, &self.preset);
         self.amp_env = AdsrParams {
-            attack: self.preset.amp_env.attack * knob_scale(self.attack_knob),
-            release: self.preset.amp_env.release * knob_scale(self.release_knob),
-            ..self.preset.amp_env
+            attack: p.amp_env.attack * knob_scale(k.attack),
+            decay: p.amp_env.decay * knob_scale(k.decay),
+            sustain: centred(k.sustain, 0.0, p.amp_env.sustain, 1.0),
+            release: p.amp_env.release * knob_scale(k.release),
         };
+        let cutoff = p.cutoff_hz * octaves(k.cutoff, 3.0);
+        let q = centred(k.resonance, FLAT_Q.min(p.resonance), p.resonance, MAX_Q.max(p.resonance));
+        self.lfo_hz = lfo_hz(k.lfo_sync, k.lfo_rate, self.bpm);
+        if self.active_voices() == 0 {
+            // Nothing is sounding, so there's nothing to click: go straight there.
+            self.cutoff = Smoothed::new(cutoff, SMOOTH_S, self.sample_rate);
+            self.resonance = Smoothed::new(q, SMOOTH_S, self.sample_rate);
+        } else {
+            self.cutoff.set(cutoff);
+            self.resonance.set(q);
+        }
     }
 
     pub fn note_on(&mut self, pitch: u8, velocity: f32) {
         self.clock += 1;
+        let none_held = if self.mono { self.stack_len == 0 } else { !self.voices.iter().any(|v| v.gate) };
+        if none_held && self.knobs.lfo_trigger == LfoTrigger::Note {
+            self.lfo.restart();
+        }
         if self.mono {
             let legato = self.stack_len > 0;
             self.stack_remove(pitch);
@@ -138,8 +186,21 @@ impl SynthTrack {
     }
 
     pub fn render(&mut self) -> f32 {
-        let (preset, env, sr) = (&self.preset, &self.amp_env, self.sample_rate);
-        self.voices.iter_mut().map(|v| v.render(preset, env, sr)).sum()
+        let k = &self.knobs;
+        let lfo = self.lfo.next(k.lfo_wave, self.lfo_hz, self.sample_rate);
+        let m = VoiceMod {
+            amp_env: self.amp_env,
+            cutoff_hz: self.cutoff.next(),
+            resonance: self.resonance.next(),
+            env_filter_oct: 4.0 * k.env_filter,
+            env_pitch_semi: 12.0 * k.env_pitch,
+            lfo_filter_oct: 3.0 * k.lfo_filter * lfo,
+            lfo_pitch_semi: 2.0 * k.lfo_pitch * lfo,
+        };
+        let (preset, sr) = (&self.preset, self.sample_rate);
+        let sum: f32 = self.voices.iter_mut().map(|v| v.render(preset, &m, sr)).sum();
+        // Tremolo: full volume at the LFO's top, down by `lfo_volume` at its bottom.
+        sum * (1.0 - k.lfo_volume * (1.0 - lfo) * 0.5)
     }
 
     pub fn active_voices(&self) -> usize {
@@ -164,6 +225,8 @@ fn oldest(voices: &[SynthVoice], pred: impl Fn(&SynthVoice) -> bool) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::test_util::{brightness, zero_crossings};
+    use crate::project::{LfoSync, LfoTrigger, LfoWave, TrackParams};
     use TrackId::{Bass, Chords, Lead};
 
     const SR: f32 = 48_000.0;
@@ -259,7 +322,7 @@ mod tests {
         let first_50ms = |attack: f32| {
             let mut tr = SynthTrack::new(Chords, SR);
             tr.set_preset(0);
-            tr.set_shape(attack, 0.5);
+            tr.set_params(&TrackParams { attack, ..TrackParams::default() });
             tr.note_on(60, 0.8);
             rms(&render(&mut tr, 0.05))
         };
@@ -299,6 +362,8 @@ mod tests {
     fn pinned_render(t: TrackId, idx: usize) -> Vec<f32> {
         let mut tr = SynthTrack::new(t, PIN_SR);
         tr.set_preset(idx);
+        tr.set_tempo(120.0);
+        tr.set_params(&TrackParams::default());
         let n = (0.3 * PIN_SR) as usize;
         for p in [60, 64, 67] {
             tr.note_on(p, 0.8);
@@ -326,6 +391,192 @@ mod tests {
             assert_eq!(name, exp_name);
             for (a, b) in f.iter().zip(exp) {
                 assert!((a - b).abs() <= 1e-6 * b.abs().max(1.0), "{name}: {f:?} vs {exp:?}");
+            }
+        }
+    }
+
+    fn preset(t: TrackId, name: &str) -> usize {
+        presets_for(t).iter().position(|p| p.name == name).expect(name)
+    }
+
+    fn shaped(t: TrackId, preset: usize, params: TrackParams) -> SynthTrack {
+        let mut tr = SynthTrack::new(t, SR);
+        tr.set_preset(preset);
+        tr.set_tempo(120.0);
+        tr.set_params(&params);
+        tr
+    }
+
+    /// Renders in 128-sample blocks, telling the LFO before each one that the transport is stopped.
+    fn run(tr: &mut SynthTrack, secs: f32) -> Vec<f32> {
+        let n = (secs * SR) as usize;
+        let mut out = Vec::with_capacity(n);
+        while out.len() < n {
+            tr.sync_lfo(None);
+            for _ in 0..128.min(n - out.len()) {
+                out.push(tr.render());
+            }
+        }
+        out
+    }
+
+    fn play(t: TrackId, preset: usize, params: TrackParams, secs: f32) -> Vec<f32> {
+        let mut tr = shaped(t, preset, params);
+        tr.note_on(60, 0.8);
+        run(&mut tr, secs)
+    }
+
+    fn window(s: &[f32], from: f32, to: f32) -> &[f32] {
+        &s[(from * SR) as usize..(to * SR) as usize]
+    }
+
+    /// A square LFO on the volume, a quarter note long at 120 bpm: loud for 0.25 s, silent for 0.25 s.
+    fn chopper(trigger: LfoTrigger) -> TrackParams {
+        TrackParams {
+            lfo_wave: LfoWave::Square,
+            lfo_volume: 1.0,
+            lfo_sync: LfoSync::Quarter,
+            lfo_trigger: trigger,
+            ..TrackParams::default()
+        }
+    }
+
+    const LOUD: f32 = 0.01;
+    const SILENT: f32 = 1e-4;
+
+    #[test]
+    fn cutoff_knob_darkens_and_brightens() {
+        let saw = preset(Lead, "Saw Lead");
+        let b = |cutoff| brightness(window(&play(Lead, saw, TrackParams { cutoff, ..TrackParams::default() }, 0.3), 0.1, 0.3));
+        let (dark, mid, bright) = (b(0.0), b(0.5), b(1.0));
+        assert!(dark < mid && mid < bright, "{dark} {mid} {bright}");
+    }
+
+    #[test]
+    fn sustain_knob_sets_the_held_level() {
+        let saw = preset(Lead, "Saw Lead");
+        let held = |sustain| rms(window(&play(Lead, saw, TrackParams { sustain, ..TrackParams::default() }, 1.2), 1.0, 1.2));
+        let (none, preset_level) = (held(0.0), held(0.5));
+        assert!(none < 0.01 * preset_level, "{none} vs {preset_level}");
+    }
+
+    #[test]
+    fn env_to_filter_opens_and_closes() {
+        let saw = preset(Lead, "Saw Lead");
+        let b = |env_filter| {
+            brightness(window(&play(Lead, saw, TrackParams { env_filter, ..TrackParams::default() }, 0.25), 0.05, 0.25))
+        };
+        let (closed, none, open) = (b(-1.0), b(0.0), b(1.0));
+        assert!(open > none && none > closed, "{closed} {none} {open}");
+    }
+
+    #[test]
+    fn env_to_pitch_bends_up_an_octave() {
+        let sine = preset(Lead, "Soft Sine");
+        let crossings = |env_pitch| {
+            let p = TrackParams { sustain: 1.0, env_pitch, ..TrackParams::default() };
+            zero_crossings(window(&play(Lead, sine, p, 0.5), 0.3, 0.5)) as f32
+        };
+        let ratio = crossings(1.0) / crossings(0.0);
+        assert!((1.8..=2.2).contains(&ratio), "{ratio}");
+    }
+
+    #[test]
+    fn lfo_to_volume_follows_the_wave() {
+        let mut tr = shaped(Lead, 0, chopper(LfoTrigger::Free));
+        tr.note_on(60, 0.8);
+        render(&mut tr, 0.1);
+        tr.sync_lfo(Some(0.0));
+        assert!(rms(&render(&mut tr, 0.01)) > LOUD);
+        tr.sync_lfo(Some(48.0));
+        assert!(rms(&render(&mut tr, 0.01)) < SILENT);
+    }
+
+    #[test]
+    fn free_synced_lfo_keeps_running_when_stopped() {
+        let mut tr = shaped(Lead, 0, chopper(LfoTrigger::Free));
+        tr.note_on(60, 0.8);
+        tr.sync_lfo(Some(0.0));
+        let s = run(&mut tr, 0.3);
+        assert!(rms(window(&s, 0.0, 0.2)) > LOUD);
+        assert!(rms(window(&s, 0.26, 0.3)) < SILENT);
+    }
+
+    #[test]
+    fn note_trigger_restarts_the_lfo() {
+        for (trigger, restarts) in [(LfoTrigger::Note, true), (LfoTrigger::Free, false)] {
+            let mut tr = shaped(Lead, 0, chopper(trigger));
+            tr.note_on(60, 0.8);
+            let s = run(&mut tr, 0.3);
+            assert!(rms(window(&s, 0.26, 0.3)) < SILENT, "{trigger:?}");
+            tr.note_off(60);
+            tr.note_on(62, 0.8);
+            let after = rms(&run(&mut tr, 0.01));
+            assert_eq!(after > LOUD, restarts, "{trigger:?}: {after}");
+        }
+    }
+
+    #[test]
+    fn note_trigger_ignores_notes_while_one_is_held() {
+        let mut tr = shaped(Chords, preset(Chords, "Organ"), chopper(LfoTrigger::Note));
+        tr.note_on(60, 0.8);
+        run(&mut tr, 0.3);
+        tr.note_on(64, 0.8);
+        assert!(rms(&run(&mut tr, 0.01)) < SILENT);
+    }
+
+    #[test]
+    fn lfo_to_filter_moves_brightness() {
+        let p = TrackParams { lfo_wave: LfoWave::Square, lfo_filter: 1.0, lfo_sync: LfoSync::Quarter, ..TrackParams::default() };
+        let mut tr = shaped(Lead, preset(Lead, "Saw Lead"), p);
+        tr.note_on(60, 0.8);
+        render(&mut tr, 0.1);
+        tr.sync_lfo(Some(0.0));
+        let up = brightness(&render(&mut tr, 0.02));
+        tr.sync_lfo(Some(48.0));
+        let down = brightness(&render(&mut tr, 0.02));
+        assert!(up > down, "{up} {down}");
+    }
+
+    #[test]
+    fn preset_change_keeps_knob_positions() {
+        let dark = TrackParams { cutoff: 0.0, ..TrackParams::default() };
+        let mut changed = shaped(Lead, 0, dark);
+        changed.set_preset(1);
+        let mut fresh = SynthTrack::new(Lead, SR);
+        fresh.set_preset(1);
+        fresh.set_tempo(120.0);
+        fresh.set_params(&dark);
+        changed.note_on(60, 0.8);
+        fresh.note_on(60, 0.8);
+        assert_eq!(run(&mut changed, 0.2), run(&mut fresh, 0.2));
+    }
+
+    #[test]
+    fn extreme_modulation_stays_finite() {
+        let up = TrackParams {
+            env_pitch: 1.0,
+            env_filter: 1.0,
+            lfo_pitch: 1.0,
+            lfo_filter: 1.0,
+            lfo_volume: 1.0,
+            lfo_rate: 1.0,
+            resonance: 1.0,
+            cutoff: 1.0,
+            sustain: 1.0,
+            ..TrackParams::default()
+        };
+        let down = TrackParams { env_pitch: -1.0, env_filter: -1.0, resonance: 0.0, cutoff: 0.0, ..up };
+        for t in [Chords, Lead, Bass] {
+            for idx in 0..presets_for(t).len() {
+                for (params, pitch) in [(up, 127), (down, 0)] {
+                    let mut tr = shaped(t, idx, params);
+                    tr.note_on(pitch, 1.0);
+                    let s = run(&mut tr, 0.5);
+                    let name = presets_for(t)[idx].name;
+                    assert!(s.iter().all(|x| x.is_finite()), "{name} pitch {pitch}");
+                    assert!(peak(&s) < 8.0, "{name} pitch {pitch}: peak {}", peak(&s));
+                }
             }
         }
     }

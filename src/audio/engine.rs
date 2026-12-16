@@ -172,7 +172,7 @@ impl Engine {
                     self.filter_modes[i] = filter_mode(params.filter);
                     match track {
                         TrackId::Drums => self.drums.set_shape(params.tune, params.decay),
-                        _ => self.synths[i].set_shape(params.attack, params.release),
+                        _ => self.synths[i].set_params(&params),
                     }
                 }
                 AudioCommand::SetPreset { track, preset } => match track {
