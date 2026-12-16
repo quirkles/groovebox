@@ -51,7 +51,7 @@ impl Snapshot {
 
 /// A top-down 32-bit BMP: no compression, no row padding.
 fn write_bmp(path: &Path, image: &ColorImage) -> std::io::Result<()> {
-    let [w, h] = image.size();
+    let [w, h] = image.resolution();
     let data_len = (w * h * 4) as u32;
     let mut out = Vec::with_capacity(54 + data_len as usize);
     out.extend_from_slice(b"BM");

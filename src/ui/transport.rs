@@ -7,7 +7,7 @@ use crate::audio::device::DeviceInfo;
 use crate::audio::protocol::AudioCommand;
 use crate::music::scale::Scale;
 use crate::project::{DelayTime, LoopBars};
-use crate::session::Session;
+use crate::session::{Session, UiRequest};
 
 pub const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const PLAYING_GREEN: Color32 = Color32::from_rgb(90, 200, 120);
@@ -19,7 +19,8 @@ pub fn transport_bar(
     playhead: f64,
     info: &DeviceInfo,
     out: &mut Vec<AudioCommand>,
-) {
+) -> Option<UiRequest> {
+    let mut request = None;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
@@ -38,6 +39,14 @@ pub fn transport_bar(
             });
             ui.checkbox(&mut session.project.metronome, "Metronome");
             ui.checkbox(&mut session.project.quantize, "Quantize");
+        });
+        ui.vertical(|ui| {
+            if ui.button("Save").on_hover_text("Cmd+S").clicked() {
+                request = Some(UiRequest::Save);
+            }
+            if ui.button("Open").on_hover_text("Cmd+O").clicked() {
+                request = Some(UiRequest::Open);
+            }
         });
         ui.separator();
 
@@ -94,8 +103,12 @@ pub fn transport_bar(
             if let Some(warning) = latency_warning(info) {
                 ui.label(RichText::new(warning).small().color(Color32::from_rgb(240, 170, 60)));
             }
+            if let Some(status) = &session.status {
+                ui.label(RichText::new(status).small());
+            }
         });
     });
+    request
 }
 
 /// `Latency ≈ total ms (key→audio q, buffer b, output o)`.

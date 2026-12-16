@@ -12,6 +12,7 @@ use super::transport::transport_bar;
 use crate::audio::device::AudioHandle;
 use crate::audio::protocol::AudioCommand;
 use crate::input::map_key;
+use crate::project::file::FILE_EXTENSION;
 use crate::project::{Project, TrackId};
 use crate::session::{Session, UiRequest};
 
@@ -23,6 +24,8 @@ pub struct GrooveboxApp {
     /// Whether the window had focus last frame, so held keys are released once when it's lost.
     had_focus: bool,
     snapshot: Option<Snapshot>,
+    /// The window title last sent, so it's only sent when it changes.
+    title: String,
 }
 
 impl GrooveboxApp {
@@ -37,7 +40,50 @@ impl GrooveboxApp {
         {
             session.selected = TrackId::ALL[i];
         }
-        GrooveboxApp { session, audio, cmds, pending_request: None, had_focus: true, snapshot }
+        GrooveboxApp {
+            session,
+            audio,
+            cmds,
+            pending_request: None,
+            had_focus: true,
+            snapshot,
+            title: "Groovebox".to_owned(),
+        }
+    }
+
+    /// Save and Open need a file dialog, which only the window can show.
+    fn handle_request(&mut self, request: UiRequest) {
+        // The dialog is modal and swallows key releases: let go of every note first.
+        self.session.prepare_for_dialog(&mut self.cmds);
+        self.audio.send_all(&mut self.cmds);
+        let dialog = || rfd::FileDialog::new().add_filter("Groovebox", &[FILE_EXTENSION]);
+        match request {
+            UiRequest::Save => {
+                let path = self.session.file_path.clone().or_else(|| {
+                    let picked = dialog().set_file_name(format!("untitled.{FILE_EXTENSION}")).save_file()?;
+                    Some(if picked.extension().is_none() { picked.with_extension(FILE_EXTENSION) } else { picked })
+                });
+                if let Some(path) = path {
+                    self.session.save_to(&path);
+                }
+            }
+            UiRequest::Open => {
+                if let Some(path) = dialog().pick_file() {
+                    self.session.open_path(&path, &mut self.cmds);
+                }
+            }
+        }
+    }
+
+    fn update_title(&mut self, ctx: &egui::Context) {
+        let title = match &self.session.file_path {
+            Some(path) => format!("{} — Groovebox", path.file_name().unwrap_or_default().to_string_lossy()),
+            None => "Groovebox".to_owned(),
+        };
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
     }
 }
 
@@ -76,8 +122,9 @@ impl eframe::App for GrooveboxApp {
         let playhead = self.audio.playhead();
         let info = self.audio.info();
 
-        egui::Panel::top("transport")
-            .show(ui, |ui| transport_bar(ui, &mut self.session, playhead, &info, &mut self.cmds));
+        let clicked = egui::Panel::top("transport")
+            .show(ui, |ui| transport_bar(ui, &mut self.session, playhead, &info, &mut self.cmds))
+            .inner;
         egui::Panel::left("tracks").resizable(false).exact_size(270.0).show(ui, |ui| track_panel(ui, &mut self.session));
         let grid_playhead = self.session.playing.then_some(playhead);
         egui::CentralPanel::default().show(ui, |ui| {
@@ -99,6 +146,11 @@ impl eframe::App for GrooveboxApp {
                 }
             }
         });
+
+        if let Some(request) = self.pending_request.take().or(clicked) {
+            self.handle_request(request);
+        }
+        self.update_title(ui.ctx());
 
         self.session.sync(&mut self.cmds);
         self.audio.send_all(&mut self.cmds);

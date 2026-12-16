@@ -1,7 +1,7 @@
 //! The UI thread's controller: owns the project, turns input into audio commands,
 //! and keeps the audio thread in step with the project.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eframe::egui::{Key, Modifiers};
@@ -10,6 +10,7 @@ use crate::audio::protocol::{AudioCommand, AudioEvent};
 use crate::audio::sync::{diff_commands, full_sync};
 use crate::input::{Action, LiveInput, PlayCtx};
 use crate::project::edit::{cycle_drum_step, resize_loop};
+use crate::project::file;
 use crate::music::timing::TICKS_PER_STEP;
 use crate::project::{History, LoopBars, NORMAL_VELOCITY, Note, Project, TrackId};
 use crate::record::{RecordCtx, Recorder};
@@ -112,6 +113,50 @@ impl Session {
             }
         }
         out.push(AudioCommand::AllLiveNotesOff);
+    }
+
+    /// A modal dialog swallows key releases, so let go of everything first.
+    pub fn prepare_for_dialog(&mut self, out: &mut Vec<AudioCommand>) {
+        self.release_all_keys(out);
+    }
+
+    /// Swaps in a loaded project: stops, disarms, forgets undo history, and tells the audio thread everything.
+    pub fn load_project(&mut self, project: Project, path: PathBuf, out: &mut Vec<AudioCommand>) {
+        self.release_all_keys(out);
+        if self.playing {
+            out.push(AudioCommand::Stop);
+            self.playing = false;
+        }
+        if self.recording {
+            out.push(AudioCommand::SetRecording(false));
+            self.recording = false;
+        }
+        self.project = project;
+        self.history = History::default();
+        self.recorder.begin_session();
+        self.startup(out);
+        self.file_path = Some(path);
+    }
+
+    /// Opens a file; on failure the current project stays and `status` says why.
+    pub fn open_path(&mut self, path: &Path, out: &mut Vec<AudioCommand>) {
+        match file::load(path) {
+            Ok(project) => {
+                self.load_project(project, path.to_path_buf(), out);
+                self.status = Some(format!("Opened {}", file_name(path)));
+            }
+            Err(err) => self.status = Some(format!("Couldn't open {}: {err:#}", file_name(path))),
+        }
+    }
+
+    pub fn save_to(&mut self, path: &Path) {
+        match file::save(&self.project, path) {
+            Ok(()) => {
+                self.status = Some(format!("Saved {}", file_name(path)));
+                self.file_path = Some(path.to_path_buf());
+            }
+            Err(err) => self.status = Some(format!("Couldn't save: {err:#}")),
+        }
     }
 
     /// Arms or disarms recording. Disarming writes down any notes still held.
@@ -236,6 +281,10 @@ impl Session {
         diff_commands(&self.sent, &self.project, out);
         self.sent = self.project.clone();
     }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -575,5 +624,80 @@ mod tests {
         s.apply_note_edit(Chords, NoteEdit::Move { from: (0, 60), to: (24, 60) });
         assert!(chords(&s).is_empty());
         assert_eq!(s.history.undo_len(), 0);
+    }
+
+    fn set_pattern_count(out: &[AudioCommand]) -> usize {
+        out.iter().filter(|c| matches!(c, AudioCommand::SetPattern { .. })).count()
+    }
+
+    #[test]
+    fn dialog_releases_held_keys() {
+        let mut s = session();
+        press(&mut s, A, NONE, Instant::now());
+        let mut out = vec![];
+        s.prepare_for_dialog(&mut out);
+        assert_eq!(out, [off(Chords, 60), AudioCommand::AllLiveNotesOff]);
+    }
+
+    #[test]
+    fn load_replaces_project_and_clears_history() {
+        let mut s = session();
+        s.clear_track(Drums);
+        assert_eq!(s.history.undo_len(), 1);
+        let other = Project { tempo_bpm: 90.0, ..Project::default() };
+        let mut out = vec![];
+        s.load_project(other.clone(), PathBuf::from("song.groove"), &mut out);
+        assert_eq!(s.project, other);
+        assert_eq!(s.history.undo_len(), 0);
+        assert_eq!(set_pattern_count(&out), 4);
+        assert_eq!(s.file_path, Some(PathBuf::from("song.groove")));
+    }
+
+    #[test]
+    fn load_while_playing_stops() {
+        let mut s = recording_session();
+        let mut out = vec![];
+        s.load_project(Project::default(), PathBuf::from("x.groove"), &mut out);
+        assert!(out.contains(&AudioCommand::Stop));
+        assert!(out.contains(&AudioCommand::SetRecording(false)));
+        assert!(!s.playing && !s.recording);
+    }
+
+    #[test]
+    fn failed_open_keeps_current_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.groove");
+        std::fs::write(&path, "not json").unwrap();
+        let mut s = session();
+        s.project.tempo_bpm = 123.0;
+        let before = s.project.clone();
+        let mut out = vec![];
+        s.open_path(&path, &mut out);
+        assert_eq!(s.project, before);
+        assert!(s.status.as_deref().unwrap().starts_with("Couldn't open bad.groove"));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn save_then_open_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loop.groove");
+        let mut s = session();
+        s.project.tempo_bpm = 97.0;
+        s.save_to(&path);
+        assert_eq!(s.status.as_deref(), Some("Saved loop.groove"));
+        assert_eq!(s.file_path.as_deref(), Some(path.as_path()));
+        let mut t = Session::new(Project::default());
+        let mut out = vec![];
+        t.open_path(&path, &mut out);
+        assert_eq!(t.project.tempo_bpm, 97.0);
+    }
+
+    #[test]
+    fn failed_save_says_so() {
+        let mut s = session();
+        s.save_to(Path::new("/no/such/dir/loop.groove"));
+        assert!(s.status.as_deref().unwrap().starts_with("Couldn't save"));
+        assert_eq!(s.file_path, None);
     }
 }
