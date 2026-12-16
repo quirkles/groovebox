@@ -15,7 +15,7 @@ pub const ACCENT_VELOCITY: f32 = 1.0;
 pub const DEFAULT_SOUNDS: [&str; 3] = ["Warm Pad", "Saw Lead", "Sub Bass"];
 
 /// How many drum kits there are.
-pub const KIT_COUNT: usize = 3;
+pub const KIT_COUNT: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TrackId {

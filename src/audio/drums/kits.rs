@@ -66,7 +66,7 @@ const fn s(tune_hz: f32, decay: f32, tone: f32, noise: f32, drive: f32) -> DrumS
     DrumSound { tune_hz, decay, tone, noise, drive }
 }
 
-const KITS: [DrumKit; 3] = [
+const KITS: [DrumKit; 7] = [
     DrumKit {
         name: "808",
         sounds: [
@@ -109,6 +109,66 @@ const KITS: [DrumKit; 3] = [
         ],
         crush: 0.6,
     },
+    DrumKit {
+        name: "909",
+        // A punchy kick with a click on top, bright hats.
+        sounds: [
+            s(52.0, 0.35, 2.5, 0.5, 0.3),
+            s(200.0, 0.2, 0.45, 0.8, 0.1),
+            s(1_200.0, 0.2, 0.0, 0.0, 0.0),
+            s(10_000.0, 0.04, 0.0, 0.0, 0.0),
+            s(9_500.0, 0.35, 0.0, 0.0, 0.0),
+            s(100.0, 0.3, 0.7, 0.0, 0.0),
+            s(160.0, 0.25, 0.7, 0.0, 0.0),
+            s(560.0, 0.3, 0.0, 0.0, 0.0),
+        ],
+        crush: 0.0,
+    },
+    DrumKit {
+        name: "House",
+        // A round kick and a crisp clap.
+        sounds: [
+            s(50.0, 0.45, 1.8, 0.2, 0.15),
+            s(190.0, 0.2, 0.4, 0.7, 0.0),
+            s(1_300.0, 0.22, 0.0, 0.0, 0.0),
+            s(8_500.0, 0.045, 0.0, 0.0, 0.0),
+            s(8_000.0, 0.4, 0.0, 0.0, 0.0),
+            s(95.0, 0.35, 0.5, 0.0, 0.0),
+            s(150.0, 0.3, 0.5, 0.0, 0.0),
+            s(560.0, 0.3, 0.0, 0.0, 0.0),
+        ],
+        crush: 0.0,
+    },
+    DrumKit {
+        name: "Trap",
+        // A long booming kick; a tight snare and clap.
+        sounds: [
+            s(42.0, 1.2, 2.5, 0.15, 0.35),
+            s(230.0, 0.12, 0.3, 0.9, 0.1),
+            s(1_500.0, 0.12, 0.0, 0.0, 0.0),
+            s(9_500.0, 0.03, 0.0, 0.0, 0.0),
+            s(9_000.0, 0.3, 0.0, 0.0, 0.0),
+            s(85.0, 0.5, 0.9, 0.0, 0.0),
+            s(140.0, 0.4, 0.9, 0.0, 0.0),
+            s(800.0, 0.2, 0.0, 0.0, 0.0),
+        ],
+        crush: 0.0,
+    },
+    DrumKit {
+        name: "Techno",
+        // Hard, short and driven.
+        sounds: [
+            s(55.0, 0.3, 2.0, 0.4, 0.7),
+            s(210.0, 0.15, 0.35, 0.8, 0.5),
+            s(1_200.0, 0.15, 0.0, 0.0, 0.3),
+            s(9_000.0, 0.035, 0.0, 0.0, 0.3),
+            s(8_500.0, 0.2, 0.0, 0.0, 0.3),
+            s(105.0, 0.25, 0.5, 0.0, 0.4),
+            s(170.0, 0.2, 0.5, 0.0, 0.4),
+            s(620.0, 0.2, 0.0, 0.0, 0.3),
+        ],
+        crush: 0.0,
+    },
 ];
 
 pub fn kits() -> &'static [DrumKit] {
@@ -122,7 +182,44 @@ mod tests {
 
     #[test]
     fn kit_names() {
-        assert_eq!(kits().iter().map(|k| k.name).collect::<Vec<_>>(), ["808", "Tight", "Lo-fi"]);
+        assert_eq!(
+            kits().iter().map(|k| k.name).collect::<Vec<_>>(),
+            ["808", "Tight", "Lo-fi", "909", "House", "Trap", "Techno"]
+        );
         assert_eq!(kits().len(), KIT_COUNT);
+    }
+
+    /// One bar at 120 BPM: kick on every beat, clap on 2 and 4, closed hat on the off-beats.
+    fn bar(kit: usize) -> Vec<f32> {
+        const SR: f32 = 48_000.0;
+        let beat = (0.5 * SR) as usize;
+        let mut drums = crate::audio::drums::DrumTrack::new(SR);
+        drums.set_kit(kit);
+        (0..4 * beat)
+            .map(|i| {
+                if i % beat == 0 {
+                    drums.trigger(0, 0.8);
+                    if (i / beat) % 2 == 1 {
+                        drums.trigger(2, 0.8);
+                    }
+                }
+                if i % beat == beat / 2 {
+                    drums.trigger(3, 0.8);
+                }
+                drums.render()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_kit_is_finite_bounded_and_about_as_loud() {
+        use crate::audio::test_util::{peak, rms};
+        let reference = rms(&bar(0));
+        for (idx, kit) in kits().iter().enumerate() {
+            let s = bar(idx);
+            assert!(s.iter().all(|x| x.is_finite()) && peak(&s) <= 1.5, "{}: peak {}", kit.name, peak(&s));
+            let db = 20.0 * (rms(&s) / reference).log10();
+            assert!(db.abs() <= 4.0, "{} is {db:.1} dB from the 808 kit", kit.name);
+        }
     }
 }
