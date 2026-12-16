@@ -47,8 +47,8 @@ pub(super) struct SynthVoice {
     target_freq: f32,
     /// How much of the sound's pitch drop is still to fall: 1 at note start, settling to 0.
     drop: f32,
-    /// The note started from silence: the unison copies get scattered on its first sample.
-    scatter: bool,
+    /// The note started from silence: on its first sample the oscillators start over (see `render`).
+    from_silence: bool,
     pub pitch: u8,
     pub velocity: f32,
     pub gate: bool,
@@ -59,7 +59,8 @@ pub(super) struct SynthVoice {
 impl SynthVoice {
     pub fn new(seed: u32) -> Self {
         SynthVoice {
-            bank: UnisonBank::default(),
+            // Its own random source, so the voice's noise stays as it was.
+            bank: UnisonBank::new(seed.wrapping_mul(0x9E37_79B9).wrapping_add(1)),
             sub: Osc::default(),
             noise: Noise::new(seed),
             fm: [Operators::default(); 2],
@@ -70,7 +71,7 @@ impl SynthVoice {
             freq: 440.0,
             target_freq: 440.0,
             drop: 0.0,
-            scatter: false,
+            from_silence: false,
             pitch: 69,
             velocity: 0.0,
             gate: false,
@@ -81,7 +82,7 @@ impl SynthVoice {
     /// Starts a note, retriggering the envelopes. `slide` keeps the current pitch and glides from it.
     pub fn start(&mut self, pitch: u8, velocity: f32, age: u64, slide: bool) {
         let freq = midi_to_hz(pitch as f32);
-        self.scatter = self.amp.is_idle();
+        self.from_silence = self.amp.is_idle();
         self.drop = 1.0;
         if !slide || self.amp.is_idle() {
             self.freq = freq;
@@ -126,6 +127,19 @@ impl SynthVoice {
         } else {
             self.freq = self.target_freq;
         }
+        if std::mem::take(&mut self.from_silence) {
+            // Every oscillator starts from the top of its cycle, as on a fresh voice, so a note
+            // sounds the same whatever this voice played before (osc 2 against osc 1, FM
+            // modulators against their carrier). Unison copies scatter instead.
+            self.bank.sync();
+            self.sub.reset();
+            self.fm = [Operators::default(); 2];
+            if let Engine::Analog(a) = p.engine
+                && a.unison > 1
+            {
+                self.bank.scatter(&mut self.noise);
+            }
+        }
         let amp = self.amp.next(&m.amp_env, sample_rate);
         // Kept below Nyquist so the oscillators never fold over or blow up.
         let mut bend = m.env_pitch_semi * amp + m.lfo_pitch_semi;
@@ -154,9 +168,6 @@ impl SynthVoice {
                 }
             }
             Engine::Analog(a) => {
-                if std::mem::take(&mut self.scatter) && a.unison > 1 {
-                    self.bank.scatter(&mut self.noise);
-                }
                 let (l, r) = self.bank.render(&a, freq, sample_rate);
                 let sub = self.sub.next(Wave::Sine, freq * 0.5, sample_rate);
                 let n = self.noise.next();

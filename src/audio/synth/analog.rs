@@ -20,6 +20,24 @@ pub(super) struct UnisonBank {
 }
 
 impl UnisonBank {
+    /// A bank whose spare copies (all but the first) already sit at random places in their cycles.
+    /// A note held while its sound switches to more copies brings those copies in without a fresh
+    /// scatter; at one shared starting phase they would add up in step, several times too loud.
+    pub fn new(seed: u32) -> Self {
+        let mut bank = UnisonBank::default();
+        let mut noise = Noise::new(seed);
+        for osc in bank.osc1[1..].iter_mut().chain(bank.osc2[1..].iter_mut()) {
+            osc.set_phase(0.5 * (noise.next() + 1.0));
+        }
+        bank
+    }
+
+    /// Starts the first copy's oscillator pair from the top of its cycle.
+    pub fn sync(&mut self) {
+        self.osc1[0].reset();
+        self.osc2[0].reset();
+    }
+
     /// Gives every copy a random place in its cycle, so the copies don't start in step.
     pub fn scatter(&mut self, noise: &mut Noise) {
         for osc in self.osc1.iter_mut().chain(self.osc2.iter_mut()) {

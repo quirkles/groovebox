@@ -108,7 +108,7 @@ const FM_AMOUNT_TOP: f32 = 10.0;
 /// The narrowest and widest pulse the Shape knob reaches.
 const PULSE_NARROW: f32 = 0.05;
 const PULSE_WIDE: f32 = 0.95;
-/// How far Detune can push osc 2 past a 1-copy sound's own detune, in cents.
+/// How far Detune pushes osc 2 flat (left) or sharp (right) of a 1-copy sound's own detune, in cents.
 const DETUNE_REACH: f32 = 40.0;
 
 impl SynthPreset {
@@ -130,7 +130,12 @@ impl SynthPreset {
                 ..a
             }),
             Engine::Analog(a) => Engine::Analog(Analog {
-                osc2_detune_cents: centred(b, 0.0, a.osc2_detune_cents, a.osc2_detune_cents + DETUNE_REACH),
+                osc2_detune_cents: centred(
+                    b,
+                    a.osc2_detune_cents - DETUNE_REACH,
+                    a.osc2_detune_cents,
+                    a.osc2_detune_cents + DETUNE_REACH,
+                ),
                 width: centred(c, 0.0, a.width, 1.0),
                 ..a
             }),
@@ -268,7 +273,9 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Pluck Bass",
         kind: Kind::Bass,
-        engine: Engine::Analog(Analog { osc1: Wave::Square, osc_mix: 0.5, sub_level: 0.4, ..BASE_ANALOG }),
+        // A saw over a square an octave down. They share no harmonics, so the level never
+        // depends on where the two oscillators are in their cycles.
+        engine: Engine::Analog(Analog { osc2: Wave::Square, osc2_semitones: -12.0, osc_mix: 0.35, ..BASE_ANALOG }),
         cutoff_hz: 300.0,
         resonance: 1.0,
         filter_env_hz: 1_500.0,
@@ -653,13 +660,15 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Pluck",
         kind: Kind::PluckBell,
-        engine: Engine::Analog(Analog { osc2: Wave::Square, osc_mix: 0.3, ..BASE_ANALOG }),
+        // A saw with a quieter saw an octave up: the two reinforce each other, so nothing that
+        // shifts them apart (Detune, Width, the Shape knob) can make the note jump in level.
+        engine: Engine::Analog(Analog { osc2_semitones: 12.0, osc_mix: 0.3, ..BASE_ANALOG }),
         cutoff_hz: 400.0,
         resonance: 1.2,
         filter_env_hz: 4_000.0,
         filter_env: env(0.001, 0.25, 0.0, 0.2),
         amp_env: env(0.002, 0.8, 0.0, 0.3),
-        gain: 0.71,
+        gain: 0.3,
         ..BASE
     },
     SynthPreset {

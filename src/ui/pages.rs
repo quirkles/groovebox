@@ -141,7 +141,11 @@ pub fn engine_labels(kind: EngineKind) -> [(&'static str, &'static str); 3] {
     match kind {
         EngineKind::Analog => [
             ("Shape", "The tone's shape: pulse width on pulse sounds, otherwise the blend of the two oscillators."),
-            ("Detune", "How far apart the oscillators are tuned. Right: thicker and more chorused."),
+            (
+                "Detune",
+                "How far apart the oscillators are tuned. Right: thicker and more chorused. On a sound \
+                 without unison, left tunes the second oscillator flat instead of sharp.",
+            ),
             ("Width", "How far the sound spreads across left and right."),
         ],
         EngineKind::Fm => [

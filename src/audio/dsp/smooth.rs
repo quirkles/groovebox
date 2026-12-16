@@ -32,6 +32,16 @@ impl Smoothed {
     pub fn target(&self) -> f32 {
         self.target
     }
+
+    /// Where it is now, without moving it.
+    pub fn value(&self) -> f32 {
+        self.current
+    }
+
+    /// It has reached its target, so `next` would return the same value again.
+    pub fn settled(&self) -> bool {
+        self.current == self.target
+    }
 }
 
 #[cfg(test)]

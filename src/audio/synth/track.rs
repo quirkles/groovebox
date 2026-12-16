@@ -32,6 +32,8 @@ pub struct SynthTrack {
     shape: f32,
     amp_env: AdsrParams,
     knobs: TrackParams,
+    /// The three engine knobs, gliding to where they were turned so a turn never clicks.
+    engine_knobs: [Smoothed; 3],
     cutoff: Smoothed,
     resonance: Smoothed,
     lfo: Lfo,
@@ -63,6 +65,7 @@ impl SynthTrack {
             shape: 0.0,
             amp_env: preset.amp_env,
             knobs: TrackParams::default(),
+            engine_knobs: TrackParams::default().engine.map(|v| Smoothed::new(v, SMOOTH_S, sample_rate)),
             cutoff: Smoothed::new(preset.cutoff_hz, SMOOTH_S, sample_rate),
             resonance: Smoothed::new(preset.resonance, SMOOTH_S, sample_rate),
             lfo: Lfo::new(track.index() as u32 * 7_877 + 1),
@@ -123,18 +126,28 @@ impl SynthTrack {
         };
         let cutoff = p.cutoff_hz * octaves(k.cutoff, 3.0);
         let q = centred(k.resonance, FLAT_Q.min(p.resonance), p.resonance, MAX_Q.max(p.resonance));
-        self.voiced = p.with_engine_knobs(k.engine);
+        let engine_knobs = k.engine;
         self.shape_base = p.engine.shape();
-        self.shape = centred(k.engine[0], 0.0, self.shape_base, 1.0);
         self.lfo_hz = lfo_hz(k.lfo_sync, k.lfo_rate, self.bpm);
         if self.active_voices() == 0 {
             // Nothing is sounding, so there's nothing to click: go straight there.
             self.cutoff = Smoothed::new(cutoff, SMOOTH_S, self.sample_rate);
             self.resonance = Smoothed::new(q, SMOOTH_S, self.sample_rate);
+            self.engine_knobs = engine_knobs.map(|v| Smoothed::new(v, SMOOTH_S, self.sample_rate));
         } else {
             self.cutoff.set(cutoff);
             self.resonance.set(q);
+            for (s, v) in self.engine_knobs.iter_mut().zip(engine_knobs) {
+                s.set(v);
+            }
         }
+        self.voice_engine(self.engine_knobs.map(|s| s.value()));
+    }
+
+    /// The sound with the engine knobs at `knobs`: what the voices play.
+    fn voice_engine(&mut self, knobs: [f32; 3]) {
+        self.voiced = self.preset.with_engine_knobs(knobs);
+        self.shape = centred(knobs[0], 0.0, self.shape_base, 1.0);
     }
 
     pub fn note_on(&mut self, pitch: u8, velocity: f32) {
@@ -209,6 +222,10 @@ impl SynthTrack {
 
     /// The next (left, right) sample.
     pub fn render(&mut self) -> (f32, f32) {
+        if !self.engine_knobs.iter().all(Smoothed::settled) {
+            let now = self.engine_knobs.each_mut().map(|s| s.next());
+            self.voice_engine(now);
+        }
         let k = &self.knobs;
         let raw = self.lfo.next(k.lfo_wave, self.lfo_hz, self.sample_rate);
         self.lfo_now += (raw - self.lfo_now).clamp(-self.lfo_step, self.lfo_step);
@@ -955,6 +972,33 @@ mod tests {
         assert!(side_peak(&after) <= 1.25 * fresh_peak, "{} vs {fresh_peak}", side_peak(&after));
     }
 
+    #[test]
+    fn switching_to_a_unison_sound_mid_chord_stays_near_a_fresh_start() {
+        // A chord started on a 1-copy sound, switched to a 7-copy one: the copies that never ran
+        // must not all start in step, or they add up to a burst several times too loud.
+        let side_peak = |s: &[(f32, f32)]| s.iter().fold(0.0f32, |m, (l, r)| m.max(l.abs()).max(r.abs()));
+        let mut tr = SynthTrack::new(Chords, SR);
+        tr.set_preset(index_of(Chords, "Organ"));
+        for i in 0..8 {
+            tr.note_on(48 + 3 * i, 0.8);
+        }
+        render_stereo(&mut tr, 0.3);
+        tr.set_preset(index_of(Chords, "Supersaw Pad"));
+        let after = render_stereo(&mut tr, 2.0);
+        let mut fresh = SynthTrack::new(Chords, SR);
+        fresh.set_preset(index_of(Chords, "Supersaw Pad"));
+        for i in 0..8 {
+            fresh.note_on(48 + 3 * i, 0.8);
+        }
+        let fresh = render_stereo(&mut fresh, 2.0);
+        // Peaks of randomly placed copies vary by about ±10% from one chord to the next, so the
+        // level is compared by power; the peak cap only catches a burst. The 1-copy sound's full
+        // sustain carrying into the pad's attack accounts for about +1 dB.
+        let power = |s: &[(f32, f32)]| (s.iter().map(|(l, r)| 0.5 * (l * l + r * r)).sum::<f32>() / s.len() as f32).sqrt();
+        assert!(power(&after) <= 1.25 * power(&fresh), "{} vs {}", power(&after), power(&fresh));
+        assert!(side_peak(&after) <= 1.5 * side_peak(&fresh), "{} vs {}", side_peak(&after), side_peak(&fresh));
+    }
+
     fn fm(f: Fm) -> SynthPreset {
         SynthPreset { engine: Engine::Fm(f), cutoff_hz: 12_000.0, ..BASE }
     }
@@ -1006,6 +1050,67 @@ mod tests {
         render_stereo(&mut tr, secs).into_iter().flat_map(|(l, r)| [l, r]).collect()
     }
 
+    /// An 8-note chord of `idx` on a Chords track, as per-side samples like `held_with`. With
+    /// `after_others`, the track has first played a unison pad and an FM bell, so every voice's
+    /// oscillators sit wherever those sounds left them.
+    fn chord_of(idx: usize, after_others: bool) -> Vec<f32> {
+        let mut tr = SynthTrack::new(Chords, SR);
+        for other in if after_others { ["Warm Pad", "Big Bell"].as_slice() } else { &[] } {
+            tr.set_preset(index_of(Chords, other));
+            for i in 0..8 {
+                tr.note_on(48 + 3 * i, 0.8);
+            }
+            render_stereo(&mut tr, 1.0);
+            for i in 0..8 {
+                tr.note_off(48 + 3 * i);
+            }
+            render_stereo(&mut tr, 6.0);
+        }
+        assert_eq!(tr.active_voices(), 0);
+        tr.set_preset(idx);
+        for i in 0..8 {
+            tr.note_on(36 + 3 * i, 0.8);
+        }
+        render_stereo(&mut tr, 0.5).into_iter().flat_map(|(l, r)| [l, r]).collect()
+    }
+
+    #[test]
+    fn every_sound_is_as_loud_after_other_sounds_have_played() {
+        let mut off = vec![];
+        for (idx, sound) in library().iter().enumerate() {
+            // Unison copies start at fresh random places on every note from silence, whatever
+            // came before; one chord's level just varies with the draw.
+            if matches!(sound.engine, Engine::Analog(a) if a.unison > 1) {
+                continue;
+            }
+            let db = 20.0 * (rms(&chord_of(idx, true)) / rms(&chord_of(idx, false))).log10();
+            if db.abs() > 1.5 {
+                off.push(format!("{} {db:+.1} dB", sound.name));
+            }
+        }
+        assert!(off.is_empty(), "{off:?}");
+    }
+
+    #[test]
+    fn no_engine_knob_swings_a_sound_by_more_than_8_db() {
+        let mut off = vec![];
+        for (idx, sound) in library().iter().enumerate() {
+            let centre = rms(&held_with(idx, TrackParams::default(), 0.5));
+            for knob in 0..3 {
+                for v in [0.0, 1.0] {
+                    let mut p = TrackParams::default();
+                    p.engine[knob] = v;
+                    let db = 20.0 * (rms(&held_with(idx, p, 0.5)) / centre).log10();
+                    println!("SWING {:<14} knob {knob} at {v}: {db:+.1}", sound.name);
+                    if db.abs() > 8.0 {
+                        off.push(format!("{} knob {knob} at {v}: {db:+.1} dB", sound.name));
+                    }
+                }
+            }
+        }
+        assert!(off.is_empty(), "{off:?}");
+    }
+
     #[test]
     fn every_engine_knob_changes_every_sound() {
         for (idx, sound) in library().iter().enumerate() {
@@ -1018,6 +1123,47 @@ mod tests {
                 let (low, high) = (at(0.1), at(0.9));
                 assert!(differ(&low, &high) > 0.02 * rms(&low).max(rms(&high)), "{} knob {knob}", sound.name);
             }
+        }
+    }
+
+    #[test]
+    fn both_halves_of_shape_and_detune_or_ratio_change_every_sound() {
+        // Width and Feedback are left out: a sound made mono or with no feedback is at the floor,
+        // so left of centre has nowhere to go.
+        let mut dead = vec![];
+        for (idx, sound) in library().iter().enumerate() {
+            let centre = held_with(idx, TrackParams::default(), 0.5);
+            for knob in 0..2 {
+                for v in [0.0, 1.0] {
+                    let mut p = TrackParams::default();
+                    p.engine[knob] = v;
+                    let moved = held_with(idx, p, 0.5);
+                    if differ(&centre, &moved) <= 0.02 * rms(&centre).max(rms(&moved)) {
+                        dead.push(format!("{} knob {knob} at {v}", sound.name));
+                    }
+                }
+            }
+        }
+        assert!(dead.is_empty(), "{dead:?}");
+    }
+
+    #[test]
+    fn turning_shape_or_width_glides_instead_of_clicking() {
+        // Sine against triangle, so the only jumps in the output are the ones a knob makes.
+        let smooth = analog(Analog { osc1: Wave::Sine, osc2: Wave::Triangle, osc_mix: 0.5, ..BASE_ANALOG });
+        let biggest_step = |s: &[f32]| s.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        for knob in [0, 2] {
+            let mut tr = SynthTrack::new(Lead, SR);
+            tr.set_sound(SynthPreset { cutoff_hz: 18_000.0, ..smooth });
+            tr.note_on(48, 1.0);
+            let before: Vec<f32> = render_stereo(&mut tr, 0.5).into_iter().map(|(l, _)| l).collect();
+            let mut p = TrackParams::default();
+            p.engine[knob] = 1.0;
+            tr.set_params(&p);
+            let after: Vec<f32> = render_stereo(&mut tr, 0.05).into_iter().map(|(l, _)| l).collect();
+            let steady = biggest_step(&before[before.len() / 2..]);
+            let across = [&before[before.len() - 100..], &after[..]].concat();
+            assert!(biggest_step(&across) <= 2.0 * steady, "knob {knob}: {} vs {steady}", biggest_step(&across));
         }
     }
 

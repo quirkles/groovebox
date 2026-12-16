@@ -27,12 +27,13 @@ pub const LIMITER_LOOKAHEAD_S: f32 = 0.001;
 /// How much of the delay's output also goes into the reverb.
 const DELAY_INTO_REVERB: f32 = 0.3;
 
-/// Volume and send moves glide over about this long, so they never click.
+/// Volume, pan and send moves glide over about this long, so they never click.
 const LEVEL_SMOOTH_S: f32 = 0.01;
 
-/// A track's volume and send knobs, smoothed.
+/// A track's volume, pan and send knobs, smoothed.
 struct TrackLevels {
     volume: Smoothed,
+    pan: Smoothed,
     reverb: Smoothed,
     delay: Smoothed,
     chorus: Smoothed,
@@ -41,11 +42,18 @@ struct TrackLevels {
 impl TrackLevels {
     fn new(p: &TrackParams, sample_rate: f32) -> Self {
         let s = |v| Smoothed::new(v, LEVEL_SMOOTH_S, sample_rate);
-        TrackLevels { volume: s(p.volume), reverb: s(p.reverb), delay: s(p.delay), chorus: s(p.chorus) }
+        TrackLevels {
+            volume: s(p.volume),
+            pan: s(p.pan),
+            reverb: s(p.reverb),
+            delay: s(p.delay),
+            chorus: s(p.chorus),
+        }
     }
 
     fn set(&mut self, p: &TrackParams) {
         self.volume.set(p.volume);
+        self.pan.set(p.pan);
         self.reverb.set(p.reverb);
         self.delay.set(p.delay);
         self.chorus.set(p.chorus);
@@ -275,7 +283,7 @@ impl Engine {
             }
             let lv = &mut self.levels[i];
             let gain = volume_gain(lv.volume.next());
-            let (pan_l, pan_r) = pan_gains(self.params[i].pan);
+            let (pan_l, pan_r) = pan_gains(lv.pan.next());
             let mut side = [l, r];
             for (ch, x) in side.iter_mut().enumerate() {
                 let y = self.inserts[i][ch].process(*x);
@@ -431,6 +439,26 @@ mod tests {
         r.send(AudioCommand::SetTrackParams { track: Chords, params });
         r.send(on(Chords, 60));
         assert!(r.render(0.5, 2).iter().all(|x| *x == 0.0));
+    }
+
+    /// The biggest jump between neighbouring samples: a click shows up as one far above the rest.
+    fn biggest_step(s: &[f32]) -> f32 {
+        s.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()))
+    }
+
+    #[test]
+    fn turning_pan_glides_instead_of_clicking() {
+        use crate::audio::synth::index_of;
+        let mut r = rig();
+        r.send(AudioCommand::SetPreset { track: Lead, preset: index_of(Lead, "Soft Sine") });
+        r.send(on(Lead, 48));
+        let left = |s: &[f32]| s.chunks(2).map(|f| f[0]).collect::<Vec<f32>>();
+        let before = left(&r.render(0.5, 2));
+        r.send(AudioCommand::SetTrackParams { track: Lead, params: TrackParams { pan: 1.0, ..TrackParams::default() } });
+        let after = left(&r.render(0.05, 2));
+        let steady = biggest_step(&before[before.len() / 2..]);
+        let across = [&before[before.len() - 100..], &after[..]].concat();
+        assert!(biggest_step(&across) <= 2.0 * steady, "{} vs {steady}", biggest_step(&across));
     }
 
     #[test]
@@ -657,6 +685,8 @@ mod tests {
     #[test]
     fn pan_hard_left_silences_the_right_side() {
         let s = hold(Lead, 60, TrackParams { pan: -1.0, ..TrackParams::default() }, 0.3);
+        // Pan glides there from the centre, like volume, over the first moments.
+        let s = &s[2 * (0.1 * SR) as usize..];
         assert!(s.chunks(2).all(|f| f[1].abs() < 1e-6));
         assert!(s.chunks(2).any(|f| f[0].abs() > 0.01));
     }
@@ -664,6 +694,7 @@ mod tests {
     #[test]
     fn drums_follow_pan() {
         let s = hold(Drums, 0, TrackParams { pan: 1.0, ..TrackParams::default() }, 0.3);
+        let s = &s[2 * (0.1 * SR) as usize..];
         assert!(s.chunks(2).all(|f| f[0].abs() < 1e-6));
         assert!(s.chunks(2).any(|f| f[1].abs() > 0.01));
     }
