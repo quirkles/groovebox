@@ -1,6 +1,6 @@
 # Select, copy, paste and delete, plus Solo — design
 
-Date: 2026-12-16 · Status: draft for Alex's approval
+Date: 2026-12-16 · Status: approved by Alex
 
 ## Intent
 
