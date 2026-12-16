@@ -671,8 +671,11 @@ mod tests {
         assert_eq!(got.len(), EXPECTED.len(), "paste the printed lines into EXPECTED");
         for ((name, f), (exp_name, exp)) in got.iter().zip(EXPECTED) {
             assert_eq!(name, exp_name);
+            // Intel and Apple silicon round sin and exp a hair differently: Acid Lead's third
+            // number, a sum close to zero, moves by 3e-6 between them. Any real change to a sound
+            // moves these numbers by far more than 1e-5.
             for (a, b) in f.iter().zip(exp) {
-                assert!((a - b).abs() <= 1e-6 * b.abs().max(1.0), "{name}: {f:?} vs {exp:?}");
+                assert!((a - b).abs() <= 1e-5 * b.abs().max(1.0), "{name}: {f:?} vs {exp:?}");
             }
         }
     }
