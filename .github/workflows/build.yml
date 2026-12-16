@@ -14,10 +14,12 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-latest
+    # GitHub's free Apple silicon Macs are often at capacity; its Intel Macs build both versions too.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
       - run: cargo test --lib --locked
       - run: scripts/package-macos.sh
       - uses: actions/upload-artifact@v7
@@ -31,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal; rustup default stable
+      - uses: Swatinem/rust-cache@v2
       - run: cargo test --lib --locked
       - run: cargo build --release --locked
       - name: Package
@@ -58,6 +61,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" dist/*.zip --title "Groovebox $GITHUB_REF_NAME" --notes-file .github/release-notes.md
+      # A release made by hand for this tag gets these builds in place of its files.
+      - run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.zip --title "Groovebox $GITHUB_REF_NAME" --notes-file .github/release-notes.md
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
