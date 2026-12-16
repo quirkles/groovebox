@@ -1,3 +1,4 @@
+pub mod device;
 pub mod drums;
 pub mod dsp;
 pub mod engine;
