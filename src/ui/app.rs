@@ -10,6 +10,8 @@ use crate::input::map_key;
 use crate::project::{Project, TrackId};
 use crate::session::{Session, UiRequest};
 
+const REC_RED: Color32 = Color32::from_rgb(200, 40, 40);
+
 pub struct GrooveboxApp {
     session: Session,
     audio: AudioHandle,
@@ -39,6 +41,14 @@ impl GrooveboxApp {
             } else {
                 ui.label(RichText::new("stopped").weak());
             }
+            let rec = RichText::new("● Rec");
+            let rec = if self.session.recording { rec.color(Color32::WHITE) } else { rec };
+            let rec_button = egui::Button::new(rec).fill(if self.session.recording { REC_RED } else { Color32::TRANSPARENT });
+            if ui.add(rec_button).clicked() {
+                self.session.toggle_record(self.audio.playhead(), &mut self.cmds);
+            }
+            ui.checkbox(&mut self.session.project.metronome, "Metronome");
+            ui.checkbox(&mut self.session.project.quantize, "Quantize");
             ui.separator();
 
             for (i, track) in TrackId::ALL.into_iter().enumerate() {

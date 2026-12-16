@@ -10,7 +10,7 @@ use crate::audio::protocol::{AudioCommand, AudioEvent};
 use crate::audio::sync::{diff_commands, full_sync};
 use crate::input::{Action, LiveInput, PlayCtx};
 use crate::project::{History, NORMAL_VELOCITY, Project, TrackId};
-use crate::record::Recorder;
+use crate::record::{RecordCtx, Recorder};
 
 /// Things only the window can do, such as opening a file dialog.
 #[derive(Debug, PartialEq)]
@@ -89,10 +89,11 @@ impl Session {
                     params.muted = !params.muted;
                 }
                 Action::PlayStop => self.play_stop(playhead, out),
+                Action::ToggleRecord => self.toggle_record(playhead, out),
+                Action::Undo => self.undo(),
+                Action::Redo => self.redo(),
                 Action::Save => request = Some(UiRequest::Save),
                 Action::Open => request = Some(UiRequest::Open),
-                // Not wired up yet: these arrive with loop recording.
-                Action::ToggleRecord | Action::Undo | Action::Redo => {}
             }
         }
         request
@@ -110,13 +111,54 @@ impl Session {
         out.push(AudioCommand::AllLiveNotesOff);
     }
 
-    pub fn play_stop(&mut self, _playhead: f64, out: &mut Vec<AudioCommand>) {
+    /// Arms or disarms recording. Disarming writes down any notes still held.
+    pub fn toggle_record(&mut self, playhead: f64, out: &mut Vec<AudioCommand>) {
+        if self.recording {
+            self.flush_recorder(playhead);
+            out.push(AudioCommand::SetRecording(false));
+        } else {
+            self.recorder.begin_session();
+            out.push(AudioCommand::SetRecording(true));
+        }
+        self.recording = !self.recording;
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(prev) = self.history.undo(&self.project.note_state()) {
+            self.project.restore(prev);
+        }
+        // The next recorded note starts a fresh undo step.
+        self.recorder.reset_checkpoint();
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(next) = self.history.redo(&self.project.note_state()) {
+            self.project.restore(next);
+        }
+        self.recorder.reset_checkpoint();
+    }
+
+    pub fn clear_track(&mut self, track: TrackId) {
+        self.history.checkpoint(&self.project.note_state());
+        self.project.track_mut(track).pattern.clear();
+        self.recorder.reset_checkpoint();
+    }
+
+    /// Starting while armed counts in for a bar. Stopping writes down any notes still held.
+    pub fn play_stop(&mut self, playhead: f64, out: &mut Vec<AudioCommand>) {
         if self.playing {
+            self.flush_recorder(playhead);
             out.push(AudioCommand::Stop);
         } else {
-            out.push(AudioCommand::Play { count_in: false });
+            self.recorder.begin_session();
+            out.push(AudioCommand::Play { count_in: self.recording });
         }
         self.playing = !self.playing;
+    }
+
+    fn flush_recorder(&mut self, playhead: f64) {
+        let ctx = RecordCtx::from_project(&self.project);
+        self.recorder.flush(playhead, &ctx, &mut self.project, &mut self.history);
     }
 
     pub fn audio_event(&mut self, ev: AudioEvent) {
@@ -124,7 +166,12 @@ impl Session {
             AudioEvent::LatencySample { queue_ms } => self.latency_ms = Some(queue_ms),
             // Freed here, on the UI thread, so the audio thread never has to.
             AudioEvent::Garbage(pattern) => drop(pattern),
-            AudioEvent::Played(_) => {}
+            AudioEvent::Played(raw) => {
+                if self.recording {
+                    let ctx = RecordCtx::from_project(&self.project);
+                    self.recorder.handle(raw, &ctx, &mut self.project, &mut self.history);
+                }
+            }
         }
     }
 
@@ -138,8 +185,10 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::Note;
+    use crate::record::RawPlay;
     use Key::*;
-    use TrackId::{Bass, Chords};
+    use TrackId::{Bass, Chords, Drums};
 
     const NONE: Modifiers = Modifiers::NONE;
 
@@ -264,5 +313,120 @@ mod tests {
         s.project.chord_mode = false;
         let (out, _) = press(&mut s, W, NONE, Instant::now());
         assert!(matches!(out[..], [AudioCommand::NoteOn { pitch: 60, .. }]));
+    }
+
+    fn played(s: &mut Session, pitch: u8, on: bool, abs_tick: f64) {
+        s.audio_event(AudioEvent::Played(RawPlay { track: Chords, pitch, on, abs_tick }));
+    }
+
+    /// Armed and playing.
+    fn recording_session() -> Session {
+        let mut s = session();
+        s.startup(&mut vec![]);
+        s.toggle_record(0.0, &mut vec![]);
+        s.play_stop(0.0, &mut vec![]);
+        s
+    }
+
+    fn chords(s: &Session) -> &[Note] {
+        s.project.track(Chords).pattern.notes()
+    }
+
+    #[test]
+    fn armed_play_starts_with_count_in() {
+        let mut s = session();
+        let (mut a, mut b) = (vec![], vec![]);
+        s.toggle_record(0.0, &mut a);
+        assert_eq!(a, [AudioCommand::SetRecording(true)]);
+        s.play_stop(0.0, &mut b);
+        assert_eq!(b, [AudioCommand::Play { count_in: true }]);
+    }
+
+    #[test]
+    fn unarmed_play_has_no_count_in() {
+        let mut s = session();
+        let mut b = vec![];
+        s.play_stop(0.0, &mut b);
+        assert_eq!(b, [AudioCommand::Play { count_in: false }]);
+    }
+
+    #[test]
+    fn recorded_notes_land_in_the_pattern_and_sync() {
+        let mut s = recording_session();
+        played(&mut s, 60, true, 50.0);
+        played(&mut s, 60, false, 70.0);
+        assert_eq!(chords(&s), &[Note { start: 48, len: 24, pitch: 60, velocity: 0.8 }]);
+        let mut out = vec![];
+        s.sync(&mut out);
+        assert!(matches!(out[..], [AudioCommand::SetPattern { track: Chords, .. }]));
+    }
+
+    #[test]
+    fn played_notes_are_ignored_when_not_recording() {
+        let mut s = session();
+        s.play_stop(0.0, &mut vec![]);
+        played(&mut s, 60, true, 50.0);
+        played(&mut s, 60, false, 70.0);
+        assert!(chords(&s).is_empty());
+    }
+
+    #[test]
+    fn undo_removes_last_cycle_and_redo_restores() {
+        let mut s = recording_session();
+        played(&mut s, 60, true, 50.0);
+        played(&mut s, 60, false, 70.0);
+        played(&mut s, 62, true, 800.0);
+        played(&mut s, 62, false, 820.0);
+        assert_eq!(chords(&s).len(), 2);
+        s.undo();
+        assert_eq!(chords(&s).len(), 1);
+        s.redo();
+        assert_eq!(chords(&s).len(), 2);
+    }
+
+    #[test]
+    fn stopping_flushes_held_notes() {
+        let mut s = recording_session();
+        played(&mut s, 60, true, 96.0);
+        let mut out = vec![];
+        s.play_stop(150.0, &mut out);
+        assert_eq!(out, [AudioCommand::Stop]);
+        assert_eq!((chords(&s)[0].start, chords(&s)[0].len), (96, 48));
+    }
+
+    #[test]
+    fn disarming_flushes_held_notes() {
+        let mut s = recording_session();
+        played(&mut s, 60, true, 96.0);
+        let mut out = vec![];
+        s.toggle_record(150.0, &mut out);
+        assert_eq!(out, [AudioCommand::SetRecording(false)]);
+        assert_eq!((chords(&s)[0].start, chords(&s)[0].len), (96, 48));
+    }
+
+    #[test]
+    fn clear_is_undoable() {
+        let mut s = session();
+        s.clear_track(Drums);
+        assert!(s.project.track(Drums).pattern.notes().is_empty());
+        s.undo();
+        assert_eq!(s.project.track(Drums).pattern, Project::default().track(Drums).pattern);
+    }
+
+    #[test]
+    fn cmd_z_undoes() {
+        let mut s = recording_session();
+        played(&mut s, 60, true, 50.0);
+        played(&mut s, 60, false, 70.0);
+        press(&mut s, Z, Modifiers::COMMAND, Instant::now());
+        assert!(chords(&s).is_empty());
+    }
+
+    #[test]
+    fn enter_arms_recording() {
+        let mut s = session();
+        let (out, _) = press(&mut s, Enter, NONE, Instant::now());
+        assert_eq!(out, [AudioCommand::SetRecording(true)]);
+        assert!(s.recording);
     }
 }
