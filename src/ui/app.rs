@@ -4,13 +4,14 @@ use std::time::Instant;
 
 use eframe::egui::{self, Event, RichText};
 
+use super::drum_grid::drum_grid;
 use super::snapshot::Snapshot;
 use super::tracks::track_panel;
 use super::transport::transport_bar;
 use crate::audio::device::AudioHandle;
 use crate::audio::protocol::AudioCommand;
 use crate::input::map_key;
-use crate::project::Project;
+use crate::project::{Project, TrackId};
 use crate::session::{Session, UiRequest};
 
 pub struct GrooveboxApp {
@@ -29,7 +30,13 @@ impl GrooveboxApp {
         let mut cmds = Vec::new();
         session.startup(&mut cmds);
         audio.send_all(&mut cmds);
-        GrooveboxApp { session, audio, cmds, pending_request: None, had_focus: true, snapshot: Snapshot::from_env() }
+        let snapshot = Snapshot::from_env();
+        if snapshot.is_some()
+            && let Some(i) = Snapshot::track_from_env()
+        {
+            session.selected = TrackId::ALL[i];
+        }
+        GrooveboxApp { session, audio, cmds, pending_request: None, had_focus: true, snapshot }
     }
 }
 
@@ -71,8 +78,18 @@ impl eframe::App for GrooveboxApp {
         egui::Panel::top("transport")
             .show(ui, |ui| transport_bar(ui, &mut self.session, playhead, &info, &mut self.cmds));
         egui::Panel::left("tracks").resizable(false).exact_size(270.0).show(ui, |ui| track_panel(ui, &mut self.session));
+        let grid_playhead = self.session.playing.then_some(playhead);
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.label(RichText::new("The pattern grid goes here.").weak());
+            let session = &mut self.session;
+            let loop_ticks = session.project.loop_ticks();
+            if session.selected == TrackId::Drums {
+                let pattern = &session.project.track(TrackId::Drums).pattern;
+                if let Some((step, drum)) = drum_grid(ui, pattern, loop_ticks, grid_playhead) {
+                    session.drum_cell_clicked(step, drum);
+                }
+            } else {
+                ui.label(RichText::new("The note grid goes here.").weak());
+            }
         });
 
         self.session.sync(&mut self.cmds);

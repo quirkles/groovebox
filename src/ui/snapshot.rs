@@ -1,5 +1,6 @@
 //! Development aid: `GROOVEBOX_SNAPSHOT=/path/out.bmp groovebox` saves an image of the
 //! window once it has settled, then quits. Lets the layout be checked without a person.
+//! `GROOVEBOX_SNAPSHOT_TRACK=1..4` picks the selected track first.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,12 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// The track to select, from `GROOVEBOX_SNAPSHOT_TRACK` (1–4).
+    pub fn track_from_env() -> Option<usize> {
+        let n: usize = std::env::var("GROOVEBOX_SNAPSHOT_TRACK").ok()?.parse().ok()?;
+        (1..=4).contains(&n).then(|| n - 1)
+    }
+
     pub fn from_env() -> Option<Self> {
         let path = std::env::var_os("GROOVEBOX_SNAPSHOT")?;
         Some(Snapshot { path: path.into(), frame: 0, done: Arc::new(AtomicBool::new(false)) })

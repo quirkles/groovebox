@@ -9,7 +9,7 @@ use eframe::egui::{Key, Modifiers};
 use crate::audio::protocol::{AudioCommand, AudioEvent};
 use crate::audio::sync::{diff_commands, full_sync};
 use crate::input::{Action, LiveInput, PlayCtx};
-use crate::project::edit::resize_loop;
+use crate::project::edit::{cycle_drum_step, resize_loop};
 use crate::project::{History, LoopBars, NORMAL_VELOCITY, Project, TrackId};
 use crate::record::{RecordCtx, Recorder};
 
@@ -142,6 +142,13 @@ impl Session {
     pub fn clear_track(&mut self, track: TrackId) {
         self.history.checkpoint(&self.project.note_state());
         self.project.track_mut(track).pattern.clear();
+        self.recorder.reset_checkpoint();
+    }
+
+    /// Off → on → accent → off. Undoable.
+    pub fn drum_cell_clicked(&mut self, step: u32, drum: u8) {
+        self.history.checkpoint(&self.project.note_state());
+        cycle_drum_step(&mut self.project.track_mut(TrackId::Drums).pattern, step, drum);
         self.recorder.reset_checkpoint();
     }
 
@@ -474,5 +481,15 @@ mod tests {
         s.sync(&mut out);
         assert!(out.iter().all(|c| !matches!(c, AudioCommand::SetPattern { .. })));
         assert_eq!(chords(&s)[0].pitch, 61);
+    }
+
+    #[test]
+    fn drum_click_is_undoable() {
+        let mut s = session();
+        s.project.track_mut(Drums).pattern.clear();
+        s.drum_cell_clicked(1, 0);
+        assert_eq!(s.project.track(Drums).pattern.notes(), [Note { start: 24, len: 24, pitch: 0, velocity: 0.8 }]);
+        s.undo();
+        assert!(s.project.track(Drums).pattern.notes().is_empty());
     }
 }
