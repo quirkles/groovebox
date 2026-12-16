@@ -1060,4 +1060,52 @@ mod tests {
             }
         }
     }
+
+    /// One note held for 1 s on a Chords track: 48 for bass sounds, 60 otherwise. (left, right).
+    fn one_note(idx: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut tr = SynthTrack::new(Chords, SR);
+        tr.set_preset(idx);
+        tr.note_on(if library()[idx].kind == Kind::Bass { 48 } else { 60 }, 0.8);
+        render_stereo(&mut tr, 1.0).into_iter().unzip()
+    }
+
+    #[test]
+    fn every_sound_is_about_as_loud() {
+        let level = |idx| {
+            let (l, r) = one_note(idx);
+            let mid: Vec<f32> = l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect();
+            rms(&mid[..(0.5 * SR) as usize])
+        };
+        let levels: Vec<f32> = (0..library().len()).map(level).collect();
+        let mut sorted = levels.clone();
+        sorted.sort_by(f32::total_cmp);
+        let median = sorted[sorted.len() / 2];
+        for (idx, l) in levels.into_iter().enumerate() {
+            let db = 20.0 * (l / median).log10();
+            assert!(db.abs() <= 4.0, "{} is {db:.1} dB from the median", library()[idx].name);
+        }
+    }
+
+    #[test]
+    fn pads_supersaws_and_stabs_come_out_wide() {
+        for p in library() {
+            if p.kind != Kind::Pad && !["Supersaw Lead", "Rave Stab"].contains(&p.name) {
+                continue;
+            }
+            let (l, r) = held_stereo(*p, &[48, 55, 60, 64], 1.0);
+            let (l, r) = (&l[(0.5 * SR) as usize..], &r[(0.5 * SR) as usize..]);
+            let mid: Vec<f32> = l.iter().zip(r).map(|(a, b)| 0.5 * (a + b)).collect();
+            let side: Vec<f32> = l.iter().zip(r).map(|(a, b)| 0.5 * (a - b)).collect();
+            assert!(rms(&side) > 0.15 * rms(&mid), "{} is too narrow", p.name);
+        }
+    }
+
+    #[test]
+    fn no_sound_has_a_dc_offset() {
+        for idx in 0..library().len() {
+            let (l, r) = one_note(idx);
+            let mean = l.iter().chain(&r).sum::<f32>() / (l.len() + r.len()) as f32;
+            assert!(mean.abs() < 0.01, "{}: {mean}", library()[idx].name);
+        }
+    }
 }

@@ -238,20 +238,17 @@ pub(crate) const BASE: SynthPreset = SynthPreset {
     gain: 0.3,
 };
 
-/// Every sound, in kind order (see `Kind`).
+/// Every sound, in kind order (see `Kind`). Gains are set so one note of each is about as loud
+/// as the others (see `every_sound_is_about_as_loud`).
 const LIBRARY: &[SynthPreset] = &[
+    // Bass
     SynthPreset {
         name: "Sub Bass",
         kind: Kind::Bass,
-        engine: Engine::Analog(Analog {
-            osc1: Wave::Sine,
-            osc2: Wave::Triangle,
-            osc_mix: 0.2,
-            ..BASE_ANALOG
-        }),
+        engine: Engine::Analog(Analog { osc1: Wave::Sine, osc2: Wave::Triangle, osc_mix: 0.2, ..BASE_ANALOG }),
         cutoff_hz: 800.0,
         amp_env: env(0.005, 0.2, 0.9, 0.12),
-        gain: 0.55,
+        gain: 0.204,
         ..BASE
     },
     SynthPreset {
@@ -265,24 +262,19 @@ const LIBRARY: &[SynthPreset] = &[
         filter_env: env(0.001, 0.2, 0.0, 0.1),
         amp_env: env(0.002, 0.3, 0.6, 0.1),
         glide: 0.06,
-        gain: 0.4,
+        gain: 0.238,
         ..BASE
     },
     SynthPreset {
         name: "Pluck Bass",
         kind: Kind::Bass,
-        engine: Engine::Analog(Analog {
-            osc1: Wave::Square,
-            osc_mix: 0.5,
-            sub_level: 0.4,
-            ..BASE_ANALOG
-        }),
+        engine: Engine::Analog(Analog { osc1: Wave::Square, osc_mix: 0.5, sub_level: 0.4, ..BASE_ANALOG }),
         cutoff_hz: 300.0,
         resonance: 1.0,
         filter_env_hz: 1_500.0,
         filter_env: env(0.001, 0.15, 0.0, 0.1),
         amp_env: env(0.002, 0.35, 0.0, 0.1),
-        gain: 0.45,
+        gain: 0.6,
         ..BASE
     },
     SynthPreset {
@@ -291,18 +283,150 @@ const LIBRARY: &[SynthPreset] = &[
         engine: Engine::Fm(Fm { amount: 3.0, decay: 0.25, ..BASE_FM }),
         cutoff_hz: 3_000.0,
         amp_env: env(0.002, 0.4, 0.5, 0.1),
-        gain: 0.45,
+        gain: 0.306,
         ..BASE
     },
     SynthPreset {
-        name: "E-Piano",
-        kind: Kind::Keys,
-        engine: Engine::Fm(Fm { amount: 1.8, decay: 0.5, ..BASE_FM }),
-        cutoff_hz: 8_000.0,
-        amp_env: env(0.002, 1.5, 0.15, 0.4),
-        gain: 0.22,
+        name: "Reese Bass",
+        kind: Kind::Bass,
+        // Detuned saws beating against each other, with a saw an octave down for weight.
+        engine: Engine::Analog(Analog {
+            osc2_semitones: -12.0,
+            osc_mix: 0.35,
+            unison: 3,
+            unison_detune_cents: 30.0,
+            width: 0.35,
+            ..BASE_ANALOG
+        }),
+        filter_type: FilterType::Lp24,
+        cutoff_hz: 700.0,
+        resonance: 1.2,
+        filter_env_hz: 400.0,
+        filter_env: env(0.005, 0.4, 0.3, 0.2),
+        amp_env: env(0.005, 0.3, 0.9, 0.15),
+        drive: 0.2,
+        glide: 0.05,
+        gain: 0.249,
         ..BASE
     },
+    SynthPreset {
+        name: "Fat Bass",
+        kind: Kind::Bass,
+        engine: Engine::Analog(Analog {
+            osc2: Wave::Square,
+            osc2_detune_cents: 5.0,
+            osc_mix: 0.4,
+            sub_level: 0.5,
+            ..BASE_ANALOG
+        }),
+        filter_type: FilterType::Lp24,
+        cutoff_hz: 450.0,
+        resonance: 1.5,
+        filter_env_hz: 900.0,
+        filter_env: env(0.002, 0.25, 0.0, 0.1),
+        amp_env: env(0.003, 0.3, 0.8, 0.12),
+        drive: 0.5,
+        glide: 0.03,
+        gain: 0.193,
+        ..BASE
+    },
+    SynthPreset {
+        name: "808 Bass",
+        kind: Kind::Bass,
+        // A long sine that drops into its note, driven for grit.
+        engine: Engine::Analog(Analog { osc1: Wave::Sine, osc2: Wave::Triangle, osc_mix: 0.15, ..BASE_ANALOG }),
+        cutoff_hz: 2_000.0,
+        amp_env: env(0.002, 1.5, 0.3, 0.25),
+        drive: 0.35,
+        pitch_drop: PitchDrop { semitones: 12.0, time: 0.07 },
+        glide: 0.04,
+        gain: 0.251,
+        ..BASE
+    },
+    // Keys
+    SynthPreset {
+        name: "E-Piano",
+        kind: Kind::Keys,
+        engine: Engine::Fm(Fm { amount: 1.8, decay: 0.5, stereo_detune_cents: 4.0, ..BASE_FM }),
+        cutoff_hz: 8_000.0,
+        amp_env: env(0.002, 1.5, 0.15, 0.4),
+        gain: 0.312,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Tine Keys",
+        kind: Kind::Keys,
+        // A warm body (2 into 1) plus a bright tine that fades fast (4 into 3, a high ratio).
+        engine: Engine::Fm(Fm {
+            algorithm: 5,
+            ratios: [1.0, 1.0, 14.0],
+            levels: [1.0, 0.5, 0.35],
+            amount: 1.4,
+            decay: 0.6,
+            feedback: 0.1,
+            stereo_detune_cents: 6.0,
+        }),
+        cutoff_hz: 9_000.0,
+        amp_env: env(0.002, 2.0, 0.2, 0.5),
+        gain: 0.209,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Lo-fi Keys",
+        kind: Kind::Keys,
+        engine: Engine::Fm(Fm {
+            algorithm: 1,
+            ratios: [1.0, 2.0, 1.0],
+            levels: [1.0, 0.3, 0.0],
+            amount: 1.2,
+            decay: 0.8,
+            feedback: 0.05,
+            stereo_detune_cents: 8.0,
+        }),
+        cutoff_hz: 2_500.0,
+        amp_env: env(0.003, 1.2, 0.3, 0.4),
+        drive: 0.4,
+        gain: 0.246,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Clav",
+        kind: Kind::Keys,
+        engine: Engine::Analog(Analog {
+            osc1: Wave::Pulse,
+            osc2_semitones: 12.0,
+            osc_mix: 0.25,
+            pulse_width: 0.25,
+            ..BASE_ANALOG
+        }),
+        filter_type: FilterType::Bp,
+        cutoff_hz: 1_500.0,
+        resonance: 1.0,
+        filter_env_hz: 2_000.0,
+        filter_env: env(0.001, 0.15, 0.1, 0.1),
+        // A held clav keeps a little tone after the pluck, as the real one does.
+        amp_env: env(0.001, 0.6, 0.25, 0.1),
+        gain: 0.7,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Bell Keys",
+        kind: Kind::Keys,
+        engine: Engine::Fm(Fm {
+            algorithm: 5,
+            ratios: [1.0, 2.0, 7.0],
+            levels: [0.8, 0.6, 0.6],
+            amount: 1.6,
+            decay: 0.9,
+            feedback: 0.05,
+            stereo_detune_cents: 5.0,
+        }),
+        cutoff_hz: 10_000.0,
+        amp_env: env(0.002, 2.5, 0.15, 0.8),
+        gain: 0.207,
+        ..BASE
+    },
+    // Organ
     SynthPreset {
         name: "Organ",
         kind: Kind::Organ,
@@ -312,19 +436,42 @@ const LIBRARY: &[SynthPreset] = &[
             osc2_semitones: 12.0,
             osc_mix: 0.4,
             sub_level: 0.5,
+            width: 0.25,
             ..BASE_ANALOG
         }),
         cutoff_hz: 6_000.0,
         amp_env: env(0.01, 0.1, 1.0, 0.08),
-        gain: 0.14,
+        gain: 0.123,
         ..BASE
     },
+    SynthPreset {
+        name: "House Organ",
+        kind: Kind::Organ,
+        // Three drawbar-like carriers (1, 2 and 3), with a quick click of brightness on op 3.
+        engine: Engine::Fm(Fm {
+            algorithm: 7,
+            ratios: [2.0, 4.0, 1.0],
+            levels: [0.7, 0.5, 0.8],
+            amount: 1.0,
+            decay: 0.15,
+            feedback: 0.25,
+            stereo_detune_cents: 0.0,
+        }),
+        cutoff_hz: 7_000.0,
+        amp_env: env(0.003, 0.3, 0.85, 0.1),
+        gain: 0.114,
+        ..BASE
+    },
+    // Pad
     SynthPreset {
         name: "Warm Pad",
         kind: Kind::Pad,
         engine: Engine::Analog(Analog {
             osc2_detune_cents: 12.0,
             osc_mix: 0.5,
+            unison: 3,
+            unison_detune_cents: 18.0,
+            width: 0.7,
             ..BASE_ANALOG
         }),
         cutoff_hz: 900.0,
@@ -332,7 +479,7 @@ const LIBRARY: &[SynthPreset] = &[
         filter_env_hz: 600.0,
         filter_env: env(0.6, 1.0, 0.4, 1.0),
         amp_env: env(0.35, 0.5, 0.85, 1.2),
-        gain: 0.16,
+        gain: 0.281,
         ..BASE
     },
     SynthPreset {
@@ -341,28 +488,86 @@ const LIBRARY: &[SynthPreset] = &[
         engine: Engine::Analog(Analog {
             osc2_detune_cents: 18.0,
             osc_mix: 0.5,
+            unison: 4,
+            unison_detune_cents: 22.0,
+            width: 0.8,
             ..BASE_ANALOG
         }),
         cutoff_hz: 2_500.0,
         amp_env: env(0.5, 0.5, 0.9, 1.0),
-        gain: 0.15,
+        gain: 0.341,
         ..BASE
     },
     SynthPreset {
-        name: "Saw Lead",
-        kind: Kind::Lead,
+        name: "Supersaw Pad",
+        kind: Kind::Pad,
         engine: Engine::Analog(Analog {
-            osc2_detune_cents: 8.0,
-            osc_mix: 0.5,
+            osc2_semitones: 12.0,
+            osc_mix: 0.3,
+            unison: 7,
+            unison_detune_cents: 35.0,
+            width: 1.0,
             ..BASE_ANALOG
         }),
+        cutoff_hz: 3_000.0,
+        resonance: 0.8,
+        filter_env_hz: 1_500.0,
+        filter_env: env(0.8, 1.5, 0.5, 1.5),
+        amp_env: env(0.3, 0.5, 0.9, 1.5),
+        gain: 0.289,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Wide Pad",
+        kind: Kind::Pad,
+        // Soft triangles with a detuned saw an octave up and a breath of noise, spread wide.
+        engine: Engine::Analog(Analog {
+            osc1: Wave::Triangle,
+            osc2_semitones: 12.0,
+            osc2_detune_cents: 7.0,
+            osc_mix: 0.35,
+            noise_level: 0.03,
+            unison: 3,
+            unison_detune_cents: 20.0,
+            width: 1.0,
+            ..BASE_ANALOG
+        }),
+        cutoff_hz: 2_200.0,
+        filter_env_hz: 800.0,
+        filter_env: env(1.0, 2.0, 0.6, 2.0),
+        amp_env: env(0.4, 1.0, 0.9, 2.0),
+        gain: 0.315,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Glass Pad",
+        kind: Kind::Pad,
+        engine: Engine::Fm(Fm {
+            algorithm: 3,
+            ratios: [1.0, 3.0, 7.0],
+            levels: [0.6, 0.4, 0.3],
+            amount: 0.8,
+            decay: 2.0,
+            feedback: 0.05,
+            stereo_detune_cents: 10.0,
+        }),
+        cutoff_hz: 8_000.0,
+        amp_env: env(0.5, 1.0, 0.85, 1.8),
+        gain: 0.316,
+        ..BASE
+    },
+    // Lead
+    SynthPreset {
+        name: "Saw Lead",
+        kind: Kind::Lead,
+        engine: Engine::Analog(Analog { osc2_detune_cents: 8.0, osc_mix: 0.5, ..BASE_ANALOG }),
         cutoff_hz: 2_500.0,
         resonance: 1.0,
         filter_env_hz: 2_000.0,
         filter_env: env(0.005, 0.3, 0.3, 0.3),
         amp_env: env(0.005, 0.2, 0.8, 0.25),
         glide: 0.05,
-        gain: 0.32,
+        gain: 0.274,
         ..BASE
     },
     SynthPreset {
@@ -379,22 +584,17 @@ const LIBRARY: &[SynthPreset] = &[
         resonance: 0.8,
         amp_env: env(0.005, 0.2, 0.8, 0.2),
         glide: 0.04,
-        gain: 0.3,
+        gain: 0.139,
         ..BASE
     },
     SynthPreset {
         name: "Soft Sine",
         kind: Kind::Lead,
-        engine: Engine::Analog(Analog {
-            osc1: Wave::Sine,
-            osc2: Wave::Triangle,
-            osc_mix: 0.2,
-            ..BASE_ANALOG
-        }),
+        engine: Engine::Analog(Analog { osc1: Wave::Sine, osc2: Wave::Triangle, osc_mix: 0.2, ..BASE_ANALOG }),
         cutoff_hz: 5_000.0,
         amp_env: env(0.05, 0.2, 0.9, 0.4),
         glide: 0.08,
-        gain: 0.4,
+        gain: 0.172,
         ..BASE
     },
     SynthPreset {
@@ -407,23 +607,131 @@ const LIBRARY: &[SynthPreset] = &[
         filter_env: env(0.001, 0.18, 0.0, 0.1),
         amp_env: env(0.002, 0.3, 0.7, 0.15),
         glide: 0.06,
-        gain: 0.3,
+        gain: 0.155,
         ..BASE
     },
     SynthPreset {
-        name: "Pluck",
-        kind: Kind::PluckBell,
+        name: "Supersaw Lead",
+        kind: Kind::Lead,
         engine: Engine::Analog(Analog {
-            osc2: Wave::Square,
-            osc_mix: 0.3,
+            osc2_semitones: 12.0,
+            osc_mix: 0.25,
+            unison: 7,
+            unison_detune_cents: 25.0,
+            width: 0.8,
             ..BASE_ANALOG
         }),
+        cutoff_hz: 5_000.0,
+        resonance: 0.9,
+        amp_env: env(0.005, 0.3, 0.85, 0.3),
+        glide: 0.03,
+        gain: 0.298,
+        ..BASE
+    },
+    SynthPreset {
+        name: "PWM Lead",
+        kind: Kind::Lead,
+        // Two narrow-ish pulses a few cents apart; set LFO → Shape for the classic wobble.
+        engine: Engine::Analog(Analog {
+            osc1: Wave::Pulse,
+            osc2: Wave::Pulse,
+            osc2_detune_cents: 6.0,
+            osc_mix: 0.4,
+            pulse_width: 0.35,
+            ..BASE_ANALOG
+        }),
+        cutoff_hz: 3_500.0,
+        resonance: 1.0,
+        filter_env_hz: 1_500.0,
+        filter_env: env(0.01, 0.4, 0.4, 0.3),
+        amp_env: env(0.01, 0.2, 0.85, 0.25),
+        glide: 0.04,
+        gain: 0.145,
+        ..BASE
+    },
+    // Pluck & Bell
+    SynthPreset {
+        name: "Pluck",
+        kind: Kind::PluckBell,
+        engine: Engine::Analog(Analog { osc2: Wave::Square, osc_mix: 0.3, ..BASE_ANALOG }),
         cutoff_hz: 400.0,
         resonance: 1.2,
         filter_env_hz: 4_000.0,
         filter_env: env(0.001, 0.25, 0.0, 0.2),
-        amp_env: env(0.002, 0.6, 0.0, 0.3),
-        gain: 0.2,
+        amp_env: env(0.002, 0.8, 0.0, 0.3),
+        gain: 0.71,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Music Box",
+        kind: Kind::PluckBell,
+        engine: Engine::Fm(Fm {
+            ratios: [4.0, 1.0, 1.0],
+            levels: [0.7, 0.0, 0.0],
+            amount: 1.2,
+            decay: 0.3,
+            stereo_detune_cents: 3.0,
+            ..BASE_FM
+        }),
+        cutoff_hz: 12_000.0,
+        amp_env: env(0.001, 0.9, 0.0, 0.6),
+        gain: 0.3,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Big Bell",
+        kind: Kind::PluckBell,
+        // Inharmonic ratios ring like a struck bell; op 3 adds a low hum.
+        engine: Engine::Fm(Fm {
+            algorithm: 5,
+            ratios: [3.5, 0.5, 1.41],
+            levels: [1.0, 0.5, 0.8],
+            amount: 2.0,
+            decay: 1.5,
+            feedback: 0.1,
+            stereo_detune_cents: 4.0,
+        }),
+        cutoff_hz: 10_000.0,
+        amp_env: env(0.001, 4.0, 0.0, 2.5),
+        gain: 0.198,
+        ..BASE
+    },
+    // Stab
+    SynthPreset {
+        name: "Rave Stab",
+        kind: Kind::Stab,
+        engine: Engine::Analog(Analog {
+            osc2: Wave::Square,
+            osc2_semitones: 12.0,
+            osc_mix: 0.3,
+            unison: 5,
+            unison_detune_cents: 30.0,
+            width: 0.7,
+            ..BASE_ANALOG
+        }),
+        cutoff_hz: 1_800.0,
+        resonance: 1.5,
+        filter_env_hz: 3_000.0,
+        filter_env: env(0.001, 0.25, 0.1, 0.2),
+        amp_env: env(0.001, 0.5, 0.15, 0.25),
+        drive: 0.2,
+        gain: 0.41,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Brass Stab",
+        kind: Kind::Stab,
+        engine: Engine::Fm(Fm {
+            levels: [1.0, 0.4, 0.0],
+            amount: 2.5,
+            decay: 0.25,
+            feedback: 0.35,
+            stereo_detune_cents: 6.0,
+            ..BASE_FM
+        }),
+        cutoff_hz: 5_000.0,
+        amp_env: env(0.02, 0.35, 0.3, 0.2),
+        gain: 0.55,
         ..BASE
     },
 ];
@@ -455,15 +763,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn library_lists_the_original_sounds_by_kind() {
+    fn library_holds_the_round_one_sounds_by_kind() {
         let names: Vec<_> = library().iter().map(|p| p.name).collect();
         assert_eq!(
             names,
             [
-                "Sub Bass", "Acid Bass", "Pluck Bass", "FM Bass", "E-Piano", "Organ", "Warm Pad", "Strings", "Saw Lead",
-                "Square Lead", "Soft Sine", "Acid Lead", "Pluck"
+                "Sub Bass", "Acid Bass", "Pluck Bass", "FM Bass", "Reese Bass", "Fat Bass", "808 Bass", "E-Piano",
+                "Tine Keys", "Lo-fi Keys", "Clav", "Bell Keys", "Organ", "House Organ", "Warm Pad", "Strings",
+                "Supersaw Pad", "Wide Pad", "Glass Pad", "Saw Lead", "Square Lead", "Soft Sine", "Acid Lead",
+                "Supersaw Lead", "PWM Lead", "Pluck", "Music Box", "Big Bell", "Rave Stab", "Brass Stab",
             ]
         );
+    }
+
+    #[test]
+    fn named_features_are_present() {
+        let s = |n: &str| library().iter().find(|p| p.name == n).unwrap();
+        let analog = |n: &str| match s(n).engine {
+            Engine::Analog(a) => a,
+            _ => panic!("{n} is not analog"),
+        };
+        let fm = |n: &str| match s(n).engine {
+            Engine::Fm(f) => f,
+            _ => panic!("{n} is not FM"),
+        };
+        assert!(analog("Reese Bass").unison >= 3 && s("Reese Bass").filter_type == FilterType::Lp24);
+        assert!(s("Fat Bass").filter_type == FilterType::Lp24 && s("Fat Bass").drive > 0.0);
+        assert!(s("808 Bass").pitch_drop.semitones > 0.0 && s("808 Bass").drive > 0.0);
+        assert!(fm("Lo-fi Keys").amount > 0.0 && s("Lo-fi Keys").drive > 0.0);
+        let clav = analog("Clav");
+        assert!((clav.osc1 == Wave::Pulse || clav.osc2 == Wave::Pulse) && s("Clav").filter_type == FilterType::Bp);
+        assert!(analog("Supersaw Pad").unison >= 5 && analog("Supersaw Lead").unison >= 5 && analog("Rave Stab").unison >= 3);
+        let pwm = analog("PWM Lead");
+        assert!(pwm.osc1 == Wave::Pulse || pwm.osc2 == Wave::Pulse);
+        assert!(fm("Glass Pad").stereo_detune_cents > 0.0);
+        for n in ["FM Bass", "E-Piano", "Tine Keys", "Bell Keys", "House Organ", "Music Box", "Big Bell", "Brass Stab"] {
+            fm(n);
+        }
+        for p in library() {
+            match p.engine {
+                Engine::Analog(a) => {
+                    assert!((1..=7).contains(&a.unison) && (0.05..=0.95).contains(&a.pulse_width), "{}", p.name)
+                }
+                Engine::Fm(f) => assert!((1..=8).contains(&f.algorithm), "{}", p.name),
+            }
+        }
     }
 
     #[test]
@@ -478,7 +822,7 @@ mod tests {
     #[test]
     fn kinds_with_no_sounds_are_left_out() {
         let kinds: Vec<_> = library_by_kind().into_iter().map(|(k, _)| k).collect();
-        assert_eq!(kinds, [Kind::Bass, Kind::Keys, Kind::Organ, Kind::Pad, Kind::Lead, Kind::PluckBell]);
+        assert_eq!(kinds, [Kind::Bass, Kind::Keys, Kind::Organ, Kind::Pad, Kind::Lead, Kind::PluckBell, Kind::Stab]);
     }
 
     #[test]

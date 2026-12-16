@@ -625,6 +625,11 @@ mod tests {
             };
             r.send(AudioCommand::SetTrackParams { track, params });
         }
+        // The heaviest sounds: seven-copy supersaws on Chords and Lead, a unison Reese on Bass.
+        use crate::audio::synth::index_of;
+        for (track, sound) in [(Chords, "Supersaw Pad"), (Lead, "Supersaw Lead"), (Bass, "Reese Bass")] {
+            r.send(AudioCommand::SetPreset { track, preset: index_of(track, sound) });
+        }
         let beat: Vec<Note> = (0..16).map(|step| Note { start: step * 24, len: 24, pitch: (step % 8) as u8, velocity: 1.0 }).collect();
         r.send(AudioCommand::SetPattern { track: Drums, pattern: pattern(&beat) });
         for pitch in [48, 52, 55, 59, 62, 65, 69, 72] {
