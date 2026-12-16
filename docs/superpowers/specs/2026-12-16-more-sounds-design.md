@@ -1,6 +1,6 @@
 # Groovebox: more and better sounds — design
 
-Status: draft for Alex's review, 2026-12-16.
+Status: approved by Alex, 2026-12-16.
 Builds on: `2026-12-16-groovebox-design.md` (the prototype) and `2026-12-16-sound-shaping-design.md` (the Sound/Env/LFO/Insert/Sends pages).
 
 ## Intent
