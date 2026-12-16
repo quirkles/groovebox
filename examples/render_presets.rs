@@ -166,7 +166,8 @@ fn play_phrase(synth: &mut SynthTrack, phrase: Phrase) -> Vec<f32> {
                 if on { synth.note_on(p, 0.8) } else { synth.note_off(p) }
                 next += 1;
             }
-            synth.render()
+            let (l, r) = synth.render();
+            0.5 * (l + r)
         })
         .collect()
 }

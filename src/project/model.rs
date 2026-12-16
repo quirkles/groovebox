@@ -193,6 +193,8 @@ pub struct TrackParams {
     pub insert_mix: f32,
     /// Send to the global chorus.
     pub chorus: f32,
+    /// Where the track sits: −1 left, 0 centre, 1 right.
+    pub pan: f32,
 }
 
 impl TrackParams {
@@ -231,6 +233,7 @@ impl Default for TrackParams {
             insert_knobs: InsertType::ALL.map(InsertType::default_knobs),
             insert_mix: 1.0,
             chorus: 0.0,
+            pan: 0.0,
         }
     }
 }

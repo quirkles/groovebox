@@ -193,7 +193,8 @@ impl SynthTrack {
         }
     }
 
-    pub fn render(&mut self) -> f32 {
+    /// The next (left, right) sample.
+    pub fn render(&mut self) -> (f32, f32) {
         let k = &self.knobs;
         let raw = self.lfo.next(k.lfo_wave, self.lfo_hz, self.sample_rate);
         self.lfo_now += (raw - self.lfo_now).clamp(-self.lfo_step, self.lfo_step);
@@ -208,9 +209,15 @@ impl SynthTrack {
             lfo_pitch_semi: 2.0 * k.lfo_pitch * lfo,
         };
         let (preset, sr) = (&self.preset, self.sample_rate);
-        let sum: f32 = self.voices.iter_mut().map(|v| v.render(preset, &m, sr)).sum();
+        let (mut l, mut r) = (0.0, 0.0);
+        for v in &mut self.voices {
+            let (vl, vr) = v.render(preset, &m, sr);
+            l += vl;
+            r += vr;
+        }
         // Tremolo: full volume at the LFO's top, down by `lfo_volume` at its bottom.
-        sum * (1.0 - k.lfo_volume * (1.0 - lfo) * 0.5)
+        let tremolo = 1.0 - k.lfo_volume * (1.0 - lfo) * 0.5;
+        (l * tremolo, r * tremolo)
     }
 
     pub fn active_voices(&self) -> usize {
@@ -241,7 +248,17 @@ mod tests {
 
     const SR: f32 = 48_000.0;
 
+    /// The mid of the two sides: for a centred sound, exactly what the track used to put out in mono.
+    fn mid((l, r): (f32, f32)) -> f32 {
+        0.5 * (l + r)
+    }
+
     fn render(tr: &mut SynthTrack, secs: f32) -> Vec<f32> {
+        (0..(secs * SR) as usize).map(|_| mid(tr.render())).collect()
+    }
+
+    #[allow(dead_code)]
+    fn render_stereo(tr: &mut SynthTrack, secs: f32) -> Vec<(f32, f32)> {
         (0..(secs * SR) as usize).map(|_| tr.render()).collect()
     }
 
@@ -378,11 +395,11 @@ mod tests {
         for p in [60, 64, 67] {
             tr.note_on(p, 0.8);
         }
-        let mut s: Vec<f32> = (0..n).map(|_| tr.render()).collect();
+        let mut s: Vec<f32> = (0..n).map(|_| mid(tr.render())).collect();
         for p in [60, 64, 67] {
             tr.note_off(p);
         }
-        s.extend((0..n).map(|_| tr.render()));
+        s.extend((0..n).map(|_| mid(tr.render())));
         s
     }
 
@@ -424,7 +441,7 @@ mod tests {
         while out.len() < n {
             tr.sync_lfo(None);
             for _ in 0..128.min(n - out.len()) {
-                out.push(tr.render());
+                out.push(mid(tr.render()));
             }
         }
         out

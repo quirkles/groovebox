@@ -14,7 +14,7 @@ use super::dsp::filter::TrackFilter;
 use super::dsp::insert::Insert;
 use super::dsp::smooth::Smoothed;
 use super::metronome::Metronome;
-use super::params::{FilterMode, filter_mode, volume_gain};
+use super::params::{FilterMode, filter_mode, pan_gains, volume_gain};
 use super::protocol::{AudioCommand, AudioEvent};
 use super::sequencer::{Scheduled, SeqEvent, Sequencer};
 use super::synth::SynthTrack;
@@ -66,8 +66,9 @@ pub struct Engine {
     synths: [SynthTrack; 3],
     drums: DrumTrack,
     click: Metronome,
-    filters: [TrackFilter; 4],
-    inserts: [Insert; 4],
+    /// Left and right of each track.
+    filters: [[TrackFilter; 2]; 4],
+    inserts: [[Insert; 2]; 4],
     levels: [TrackLevels; 4],
     chorus: StereoChorus,
     delay: StereoDelay,
@@ -109,8 +110,8 @@ impl Engine {
             synths: [TrackId::Chords, TrackId::Lead, TrackId::Bass].map(|t| SynthTrack::new(t, sample_rate)),
             drums: DrumTrack::new(sample_rate),
             click: Metronome::new(sample_rate),
-            filters: [TrackFilter::default(); 4],
-            inserts: [(); 4].map(|_| Insert::new(sample_rate)),
+            filters: [[TrackFilter::default(); 2]; 4],
+            inserts: [(); 4].map(|_| [Insert::new(sample_rate), Insert::new(sample_rate)]),
             levels: params.map(|p| TrackLevels::new(&p, sample_rate)),
             chorus: StereoChorus::new(sample_rate),
             delay: StereoDelay::new(sample_rate),
@@ -215,7 +216,9 @@ impl Engine {
                     let i = track.index();
                     self.params[i] = params;
                     self.filter_modes[i] = filter_mode(params.filter);
-                    self.inserts[i].set(params.insert, params.active_insert_knobs(), params.insert_mix);
+                    for insert in &mut self.inserts[i] {
+                        insert.set(params.insert, params.active_insert_knobs(), params.insert_mix);
+                    }
                     self.levels[i].set(&params);
                     match track {
                         TrackId::Drums => self.drums.set_shape(params.tune, params.decay),
@@ -262,31 +265,41 @@ impl Engine {
     }
 
     fn mix_frame(&mut self, delay_len: usize) -> (f32, f32) {
-        let raw = [self.synths[0].render(), self.synths[1].render(), self.synths[2].render(), self.drums.render()];
-        let (mut dry, mut reverb_send, mut delay_send, mut chorus_send) = (0.0, 0.0, 0.0, 0.0);
-        for (i, &x) in raw.iter().enumerate() {
+        let drums = self.drums.render();
+        let raw = [self.synths[0].render(), self.synths[1].render(), self.synths[2].render(), (drums, drums)];
+        let (mut dry, mut reverb_send, mut delay_send, mut chorus_send) = ([0.0; 2], [0.0; 2], [0.0; 2], 0.0);
+        for (i, &(l, r)) in raw.iter().enumerate() {
             // Muted tracks still render so their notes keep moving and don't resume frozen.
             if self.silenced[i] {
                 continue;
             }
             let lv = &mut self.levels[i];
-            let x = self.inserts[i].process(x);
-            let s = self.filters[i].process(x, self.filter_modes[i], self.sample_rate) * volume_gain(lv.volume.next());
-            dry += s;
-            reverb_send += s * lv.reverb.next();
-            delay_send += s * lv.delay.next();
-            chorus_send += s * lv.chorus.next();
+            let gain = volume_gain(lv.volume.next());
+            let (pan_l, pan_r) = pan_gains(self.params[i].pan);
+            let mut side = [l, r];
+            for (ch, x) in side.iter_mut().enumerate() {
+                let y = self.inserts[i][ch].process(*x);
+                *x = self.filters[i][ch].process(y, self.filter_modes[i], self.sample_rate) * gain;
+            }
+            let s = [side[0] * pan_l, side[1] * pan_r];
+            let (reverb, delay, chorus) = (lv.reverb.next(), lv.delay.next(), lv.chorus.next());
+            for ch in 0..2 {
+                dry[ch] += s[ch];
+                reverb_send[ch] += s[ch] * reverb;
+                delay_send[ch] += s[ch] * delay;
+            }
+            chorus_send += 0.5 * (s[0] + s[1]) * chorus;
         }
-        dry += self.click.render();
+        let click = self.click.render();
         let (cl, cr) = self.chorus.process(chorus_send);
 
-        let (dl, dr) = self.delay.process(delay_send, delay_send, delay_len, self.fx.feedback);
-        let reverb_in = [reverb_send + dl * DELAY_INTO_REVERB, reverb_send + dr * DELAY_INTO_REVERB];
+        let (dl, dr) = self.delay.process(delay_send[0], delay_send[1], delay_len, self.fx.feedback);
+        let reverb_in = [reverb_send[0] + dl * DELAY_INTO_REVERB, reverb_send[1] + dr * DELAY_INTO_REVERB];
         let mut wet = [0.0; 2];
         self.reverb.tick(&reverb_in, &mut wet);
 
         let master = self.fx.master;
-        let mixed = [(dry + dl + wet[0] + cl) * master, (dry + dr + wet[1] + cr) * master];
+        let mixed = [(dry[0] + click + dl + wet[0] + cl) * master, (dry[1] + click + dr + wet[1] + cr) * master];
         let mut limited = [0.0; 2];
         self.limiter.tick(&mixed, &mut limited);
         (limited[0].clamp(-1.0, 1.0), limited[1].clamp(-1.0, 1.0))
@@ -634,5 +647,25 @@ mod tests {
         assert!(r.render(0.5, 2).iter().all(|x| *x == 0.0));
         r.send(on(Bass, 36));
         assert!(r.render(0.5, 2).iter().any(|x| *x != 0.0));
+    }
+
+    #[test]
+    fn pan_hard_left_silences_the_right_side() {
+        let s = hold(Lead, 60, TrackParams { pan: -1.0, ..TrackParams::default() }, 0.3);
+        assert!(s.chunks(2).all(|f| f[1].abs() < 1e-6));
+        assert!(s.chunks(2).any(|f| f[0].abs() > 0.01));
+    }
+
+    #[test]
+    fn drums_follow_pan() {
+        let s = hold(Drums, 0, TrackParams { pan: 1.0, ..TrackParams::default() }, 0.3);
+        assert!(s.chunks(2).all(|f| f[0].abs() < 1e-6));
+        assert!(s.chunks(2).any(|f| f[1].abs() > 0.01));
+    }
+
+    #[test]
+    fn a_stereo_insert_keeps_a_centred_mono_track_centred() {
+        let s = hold(Lead, 60, with_insert(InsertType::Phaser, [0.6, 0.8, 0.5]), 0.3);
+        assert!(s.chunks(2).all(|f| f[0] == f[1]));
     }
 }

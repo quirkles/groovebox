@@ -102,9 +102,10 @@ impl SynthVoice {
         self.amp.is_idle()
     }
 
-    pub fn render(&mut self, p: &SynthPreset, m: &VoiceMod, sample_rate: f32) -> f32 {
+    /// The next (left, right) sample.
+    pub fn render(&mut self, p: &SynthPreset, m: &VoiceMod, sample_rate: f32) -> (f32, f32) {
         if self.amp.is_idle() {
-            return 0.0;
+            return (0.0, 0.0);
         }
         if p.glide > 0.0 && self.freq != self.target_freq {
             let coeff = 1.0 - (-1.0 / (p.glide * 0.3 * sample_rate)).exp();
@@ -139,6 +140,7 @@ impl SynthVoice {
         let moved = m.cutoff_hz * (m.env_filter_oct * amp + m.lfo_filter_oct).exp2();
         let cutoff = (moved + p.filter_env_hz * env).clamp(20.0, 18_000.0);
         let filtered = self.filter.process(raw, cutoff, m.resonance, sample_rate).low;
-        filtered * amp * self.velocity * p.gain
+        let out = filtered * amp * self.velocity * p.gain;
+        (out, out)
     }
 }

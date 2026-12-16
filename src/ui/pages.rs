@@ -106,6 +106,7 @@ const LFO: &[&[KnobSpec]] = &[&[
 ]];
 
 const SENDS: &[&[KnobSpec]] = &[&[
+    bipolar("Pan", "Where the track sits: left, centre or right.", |p| &mut p.pan),
     unit("Chorus", "How much goes to the chorus: thicker and wider.", |p| &mut p.chorus),
     unit("Delay", "How much goes to the echo.", |p| &mut p.delay),
     unit("Reverb", "How much goes to the room.", |p| &mut p.reverb),
@@ -214,7 +215,7 @@ mod tests {
 
     #[test]
     fn defaults_sit_inside_knob_ranges() {
-        let bipolar = ["Filter", "Env → Filter", "Env → Pitch"];
+        let bipolar = ["Filter", "Env → Filter", "Env → Pitch", "Pan"];
         let project = Project::default();
         for spec in all_specs() {
             let expected = if bipolar.contains(&spec.label) { (-1.0, 1.0) } else { (0.0, 1.0) };
@@ -233,5 +234,11 @@ mod tests {
         assert_eq!(names(InsertType::Fuzz), ["Drive", "Tone", "Level"]);
         assert_eq!(names(InsertType::Crush), ["Bits", "Rate", "Low-pass"]);
         assert_eq!(names(InsertType::Chorus), ["Rate", "Depth", "Feedback"]);
+    }
+
+    #[test]
+    fn sends_page_starts_with_pan() {
+        let first = &knob_rows(Page::Sends, TrackId::Lead)[0][0];
+        assert_eq!((first.label, first.min, first.max), ("Pan", -1.0, 1.0));
     }
 }

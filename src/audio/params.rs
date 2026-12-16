@@ -61,6 +61,21 @@ pub fn lfo_hz(sync: LfoSync, rate_knob: f32, bpm: f32) -> f32 {
     }
 }
 
+/// Left and right gains for the Pan knob (−1 left, 0 centre, 1 right). Centre leaves both sides
+/// untouched; turning one way only turns the other side down.
+pub fn pan_gains(pan: f32) -> (f32, f32) {
+    // A sine curve: the far side is about 3 dB down halfway, and silent at the end.
+    let fade = |x: f32| ((1.0 - x) * std::f32::consts::FRAC_PI_2).sin();
+    let p = pan.clamp(-1.0, 1.0);
+    if p > 0.0 {
+        (fade(p), 1.0)
+    } else if p < 0.0 {
+        (1.0, fade(-p))
+    } else {
+        (1.0, 1.0)
+    }
+}
+
 pub fn midi_to_hz(pitch: f32) -> f32 {
     440.0 * 2.0f32.powf((pitch - 69.0) / 12.0)
 }
@@ -116,5 +131,14 @@ mod tests {
     #[test]
     fn a440() {
         assert_eq!(midi_to_hz(69.0), 440.0);
+    }
+
+    #[test]
+    fn pan_gains_keep_the_centre_unchanged() {
+        assert_eq!(pan_gains(0.0), (1.0, 1.0));
+        assert_eq!(pan_gains(-1.0).1, 0.0);
+        assert_eq!(pan_gains(1.0).0, 0.0);
+        let (l, r) = pan_gains(0.5);
+        assert!(l < 1.0 && r == 1.0);
     }
 }

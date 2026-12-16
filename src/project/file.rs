@@ -85,6 +85,7 @@ fn sanitize_params(p: &mut TrackParams) {
     }
     p.env_filter = clamp(p.env_filter, -1.0, 1.0, d.env_filter);
     p.env_pitch = clamp(p.env_pitch, -1.0, 1.0, d.env_pitch);
+    p.pan = clamp(p.pan, -1.0, 1.0, d.pan);
     for (knobs, defaults) in p.insert_knobs.iter_mut().zip(d.insert_knobs) {
         for (k, default) in knobs.iter_mut().zip(defaults) {
             *k = clamp(*k, 0.0, 1.0, default);
@@ -273,5 +274,16 @@ mod tests {
         p.tracks[2].params.solo = true;
         save(&p, &path).unwrap();
         assert!(load(&path).unwrap().tracks[2].params.solo);
+    }
+
+    #[test]
+    fn old_files_load_with_centred_pan() {
+        let mut v = serde_json::to_value(Project::default()).unwrap();
+        for t in 0..4 {
+            v["tracks"][t]["params"].as_object_mut().unwrap().remove("pan");
+        }
+        let (_dir, path) = temp();
+        std::fs::write(&path, v.to_string()).unwrap();
+        assert!(load(&path).unwrap().tracks.iter().all(|t| t.params.pan == 0.0));
     }
 }
