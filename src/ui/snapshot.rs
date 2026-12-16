@@ -1,6 +1,7 @@
 //! Development aid: `GROOVEBOX_SNAPSHOT=/path/out.bmp groovebox` saves an image of the
 //! window once it has settled, then quits. Lets the layout be checked without a person.
-//! `GROOVEBOX_SNAPSHOT_TRACK=1..4` picks the selected track first.
+//! `GROOVEBOX_SNAPSHOT_TRACK=1..4` picks the selected track first, `GROOVEBOX_SNAPSHOT_PAGE=sound|env|lfo|insert|sends`
+//! its page, and `GROOVEBOX_SNAPSHOT_OPEN=/path.groove` a project to open.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{self, ColorImage};
+
+use super::pages::Page;
 
 /// Frames to wait so fonts and layout have settled.
 const SETTLE_FRAMES: u32 = 30;
@@ -23,6 +26,16 @@ impl Snapshot {
     pub fn track_from_env() -> Option<usize> {
         let n: usize = std::env::var("GROOVEBOX_SNAPSHOT_TRACK").ok()?.parse().ok()?;
         (1..=4).contains(&n).then(|| n - 1)
+    }
+
+    /// The page to show for that track, from `GROOVEBOX_SNAPSHOT_PAGE`.
+    pub fn page_from_env() -> Option<Page> {
+        Page::from_name(&std::env::var("GROOVEBOX_SNAPSHOT_PAGE").ok()?)
+    }
+
+    /// A project to open first, from `GROOVEBOX_SNAPSHOT_OPEN`.
+    pub fn project_from_env() -> Option<PathBuf> {
+        std::env::var_os("GROOVEBOX_SNAPSHOT_OPEN").map(PathBuf::from)
     }
 
     pub fn from_env() -> Option<Self> {

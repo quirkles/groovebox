@@ -1,17 +1,23 @@
-//! The panel down the left: pick a track, mute it, and shape its sound.
+//! The panel down the left: pick a track, mute it, and shape its sound on pages of knobs.
 
 use std::sync::LazyLock;
 
 use eframe::egui::{self, ComboBox, RichText};
 
 use super::knob::knob;
+use super::pages::{INSERT_MIX, KnobSpec, LFO_RATE, Page, insert_labels, knob_rows, pages_for};
 use crate::audio::drums::kits;
 use crate::audio::synth::presets_for;
-use crate::project::{Project, TrackId};
+use crate::project::{InsertType, LfoSync, LfoTrigger, LfoWave, Project, TrackId, TrackParams};
 use crate::session::Session;
 
 /// Double-clicking a knob resets it to the value a new project starts with.
 static DEFAULTS: LazyLock<Project> = LazyLock::new(Project::default);
+
+/// Where each track's selected page is kept (for this session only, not saved).
+pub fn page_id(track: TrackId) -> egui::Id {
+    egui::Id::unique(("page", track.index()))
+}
 
 pub fn track_panel(ui: &mut egui::Ui, session: &mut Session) {
     ui.add_space(4.0);
@@ -31,27 +37,23 @@ pub fn track_panel(ui: &mut egui::Ui, session: &mut Session) {
 
     let track = session.selected;
     ui.heading(track.name());
-    preset_combo(ui, session, track);
+    let page = page_tabs(ui, track);
     ui.add_space(6.0);
 
+    if page == Page::Sound {
+        preset_combo(ui, session, track);
+        ui.add_space(4.0);
+    }
     let defaults = DEFAULTS.track(track).params;
     let params = &mut session.project.track_mut(track).params;
-    ui.horizontal(|ui| {
-        knob(ui, &mut params.volume, 0.0, 1.0, defaults.volume, "Volume");
-        knob(ui, &mut params.filter, -1.0, 1.0, 0.0, "Filter")
-            .on_hover_text("Left: low-pass (darker). Right: high-pass (thinner).");
-        knob(ui, &mut params.reverb, 0.0, 1.0, defaults.reverb, "Reverb");
-        knob(ui, &mut params.delay, 0.0, 1.0, defaults.delay, "Delay");
-    });
-    ui.horizontal(|ui| {
-        if track.is_synth() {
-            knob(ui, &mut params.attack, 0.0, 1.0, 0.5, "Attack");
-            knob(ui, &mut params.release, 0.0, 1.0, 0.5, "Release");
-        } else {
-            knob(ui, &mut params.tune, 0.0, 1.0, 0.5, "Tune");
-            knob(ui, &mut params.decay, 0.0, 1.0, 0.5, "Decay");
-        }
-    });
+    match page {
+        Page::Lfo => lfo_controls(ui, params, defaults),
+        Page::Insert => insert_controls(ui, params, defaults),
+        _ => {}
+    }
+    for row in knob_rows(page, track) {
+        knob_row(ui, params, defaults, row);
+    }
     ui.add_space(6.0);
 
     if track.is_synth() {
@@ -64,6 +66,99 @@ pub fn track_panel(ui: &mut egui::Ui, session: &mut Session) {
     if ui.button("Clear track").on_hover_text("Undo with Cmd+Z").clicked() {
         session.clear_track(track);
     }
+}
+
+/// The row of page tabs; returns the page to show.
+fn page_tabs(ui: &mut egui::Ui, track: TrackId) -> Page {
+    let id = page_id(track);
+    let mut page = ui.data_mut(|d| *d.get_temp_mut_or_default::<Page>(id));
+    ui.horizontal(|ui| {
+        for &p in pages_for(track) {
+            if ui.selectable_label(page == p, p.name()).clicked() {
+                page = p;
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, page));
+    page
+}
+
+fn spec_knob(ui: &mut egui::Ui, params: &mut TrackParams, mut defaults: TrackParams, spec: &KnobSpec) {
+    let default = *(spec.field)(&mut defaults);
+    knob(ui, (spec.field)(params), spec.min, spec.max, default, spec.label).on_hover_text(spec.hint);
+}
+
+/// Knob cells are already padded, so a row needs no gaps to fit four across the panel.
+const ROW_GAP: f32 = 0.0;
+
+fn knob_row(ui: &mut egui::Ui, params: &mut TrackParams, defaults: TrackParams, row: &[KnobSpec]) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = ROW_GAP;
+        for spec in row {
+            spec_knob(ui, params, defaults, spec);
+        }
+    });
+}
+
+/// Rate (only when not synced), then Sync, Wave and Free/Note.
+fn lfo_controls(ui: &mut egui::Ui, params: &mut TrackParams, defaults: TrackParams) {
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(params.lfo_sync == LfoSync::Off, |ui| spec_knob(ui, params, defaults, &LFO_RATE));
+        ui.vertical(|ui| {
+            ComboBox::from_id_salt("lfo sync")
+                .width(80.0)
+                .selected_text(format!("Sync {}", params.lfo_sync.name()))
+                .show_ui(ui, |ui| {
+                    for s in LfoSync::ALL {
+                        ui.selectable_value(&mut params.lfo_sync, s, s.name());
+                    }
+                })
+                .response
+                .on_hover_text("Lock the LFO to the beat: one cycle per note length. Off uses Rate.");
+            ComboBox::from_id_salt("lfo wave")
+                .width(80.0)
+                .selected_text(params.lfo_wave.name())
+                .show_ui(ui, |ui| {
+                    for w in LfoWave::ALL {
+                        ui.selectable_value(&mut params.lfo_wave, w, w.name());
+                    }
+                })
+                .response
+                .on_hover_text("The LFO's shape. S&H jumps to a random level each cycle.");
+            ui.horizontal(|ui| {
+                for t in LfoTrigger::ALL {
+                    ui.selectable_value(&mut params.lfo_trigger, t, t.name()).on_hover_text(
+                        "Free: the LFO keeps running. Note: it starts again when you play after letting go of every key.",
+                    );
+                }
+            });
+        });
+    });
+}
+
+/// The type, then its three knobs and Mix.
+fn insert_controls(ui: &mut egui::Ui, params: &mut TrackParams, defaults: TrackParams) {
+    ComboBox::from_id_salt("insert type")
+        .width(120.0)
+        .selected_text(params.insert.name())
+        .show_ui(ui, |ui| {
+            for kind in InsertType::ALL {
+                ui.selectable_value(&mut params.insert, kind, kind.name());
+            }
+        })
+        .response
+        .on_hover_text("One effect on this track: distortion, bit crush, or a sweeping phaser, flanger or chorus.");
+    let kind = params.insert;
+    let Some(labels) = insert_labels(kind) else { return };
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = ROW_GAP;
+        for (i, (label, hint)) in labels.into_iter().enumerate() {
+            let value = &mut params.insert_knobs[kind.index()][i];
+            knob(ui, value, 0.0, 1.0, kind.default_knobs()[i], label).on_hover_text(hint);
+        }
+        spec_knob(ui, params, defaults, &INSERT_MIX);
+    });
 }
 
 fn preset_combo(ui: &mut egui::Ui, session: &mut Session, track: TrackId) {

@@ -7,7 +7,7 @@ use eframe::egui::{self, Event};
 use super::drum_grid::drum_grid;
 use super::note_grid::note_grid;
 use super::snapshot::Snapshot;
-use super::tracks::track_panel;
+use super::tracks::{page_id, track_panel};
 use super::transport::transport_bar;
 use crate::audio::device::AudioHandle;
 use crate::audio::protocol::AudioCommand;
@@ -29,16 +29,23 @@ pub struct GrooveboxApp {
 }
 
 impl GrooveboxApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>, mut audio: AudioHandle) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, mut audio: AudioHandle) -> Self {
         let mut session = Session::new(Project::default());
         let mut cmds = Vec::new();
         session.startup(&mut cmds);
         audio.send_all(&mut cmds);
         let snapshot = Snapshot::from_env();
-        if snapshot.is_some()
-            && let Some(i) = Snapshot::track_from_env()
-        {
-            session.selected = TrackId::ALL[i];
+        if snapshot.is_some() {
+            if let Some(path) = Snapshot::project_from_env() {
+                session.open_path(&path, &mut cmds);
+                audio.send_all(&mut cmds);
+            }
+            if let Some(i) = Snapshot::track_from_env() {
+                session.selected = TrackId::ALL[i];
+            }
+            if let Some(page) = Snapshot::page_from_env() {
+                cc.egui_ctx.data_mut(|d| d.insert_temp(page_id(session.selected), page));
+            }
         }
         GrooveboxApp {
             session,
