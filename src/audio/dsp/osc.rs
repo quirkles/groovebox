@@ -40,6 +40,7 @@ impl Osc {
 }
 
 /// White noise from a xorshift generator: cheap and allocation-free.
+#[derive(Clone, Copy)]
 pub struct Noise {
     state: u32,
 }
