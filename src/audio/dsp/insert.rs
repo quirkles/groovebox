@@ -15,6 +15,12 @@ const FADE_S: f32 = 0.005;
 /// The longest delay any type needs (chorus at full depth), with room to spare.
 const MAX_DELAY_S: f32 = 0.03;
 const PHASER_STAGES: usize = 4;
+/// Crush steps are measured against a typical track level, so even 1 bit keeps a note audible.
+const CRUSH_REF: f32 = 0.25;
+/// Below this a signal counts as silence and stays silent through Crush.
+const CRUSH_GATE: f32 = 1e-5;
+/// Drive past this is pushed harder without being turned down further, so more drive never gets quieter.
+const MAX_MAKEUP_GAIN: f32 = 8.0;
 
 pub struct Insert {
     sample_rate: f32,
@@ -115,7 +121,8 @@ impl Insert {
         match self.kind {
             InsertType::Off => x,
             InsertType::Soft | InsertType::Hard | InsertType::Fold | InsertType::Fuzz => {
-                // A: drive ×1 to ×50. Louder drive is turned back down, so Level 0.5 sits near the dry level.
+                // A: drive ×1 to ×50. Up to about ×8 the result is turned back down, so Level 0.5 sits
+                // near the dry level; beyond that more drive just means more grit.
                 let gain = 50.0f32.powf(a);
                 let y = x * gain;
                 let shaped = match self.kind {
@@ -128,18 +135,22 @@ impl Insert {
                 let cutoff = 800.0 * (18_000.0f32 / 800.0).powf(b);
                 let toned = self.tone.process(shaped, cutoff, 0.707, sr).low;
                 // C: level ×0.5 to ×2.
-                toned / gain.sqrt() * 2.0f32.powf(2.0 * c - 1.0)
+                toned / gain.min(MAX_MAKEUP_GAIN).sqrt() * 2.0f32.powf(2.0 * c - 1.0)
             }
             InsertType::Crush => {
-                // A: bits, 16 down to 1, on a grid with a step at zero so silence stays silent.
+                // A: bits, 16 down to 1. Steps sit either side of zero (1 bit: two levels), sized
+                // against a typical track level; silence is gated so it stays silent.
                 let bits = 16.0 - 15.0 * a;
                 let levels = 2.0f32.powf(bits - 1.0);
+                let crush = |x: f32| {
+                    if x.abs() < CRUSH_GATE { 0.0 } else { ((x / CRUSH_REF * levels).floor() + 0.5) / levels * CRUSH_REF }
+                };
                 // B: sample rate, 44.1 kHz down to 689 Hz.
                 let rate = (44_100.0 * 64.0f32.powf(-b)).min(sr);
                 self.crush_clock += rate / sr;
                 if self.crush_clock >= 1.0 {
                     self.crush_clock -= 1.0;
-                    self.crush_held = (x * levels).round() / levels;
+                    self.crush_held = crush(x);
                 }
                 // C: low-pass, from about 1 kHz up to open at the top.
                 if c >= 0.99 {
@@ -291,12 +302,36 @@ mod tests {
     }
 
     #[test]
-    fn crush_one_bit_has_at_most_three_levels() {
-        let out = through(&mut settled(Crush, [1.0, 0.0, 1.0], 1.0), &sine(220.0, 0.8, 0.2));
-        let mut levels: Vec<f32> = out.clone();
+    fn crush_one_bit_is_two_levels_for_a_normal_note() {
+        let out = through(&mut settled(Crush, [1.0, 0.0, 1.0], 1.0), &sine(220.0, 0.2, 0.2));
+        let mut levels: Vec<f32> = out.iter().copied().filter(|&x| x != 0.0).collect();
         levels.sort_by(f32::total_cmp);
         levels.dedup();
-        assert!(levels.len() <= 3, "{levels:?}");
+        assert_eq!(levels.len(), 2, "{levels:?}");
+    }
+
+    #[test]
+    fn crush_full_bits_keeps_quiet_notes_audible() {
+        let input = sine(220.0, 0.15, 0.3);
+        let out = through(&mut settled(Crush, [1.0, 0.0, 1.0], 1.0), &input);
+        let ratio = rms(&out) / rms(&input);
+        assert!((0.5..=2.5).contains(&ratio), "{ratio}");
+    }
+
+    #[test]
+    fn crush_keeps_silence_silent() {
+        let out = through(&mut settled(Crush, [1.0, 0.5, 1.0], 1.0), &[0.0; 4_410]);
+        assert!(out.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn more_drive_is_not_quieter() {
+        let input = sine(110.0, 0.3, 0.3);
+        for kind in DISTORTIONS {
+            let level = |drive| rms(&through(&mut settled(kind, [drive, 0.5, 0.5], 1.0), &input)[2_000..]);
+            let (half, full) = (level(0.5), level(1.0));
+            assert!(full >= 0.7 * half, "{kind:?}: {half} at half drive, {full} at full");
+        }
     }
 
     #[test]

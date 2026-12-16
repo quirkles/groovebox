@@ -11,6 +11,9 @@ use crate::project::{LfoTrigger, TrackId, TrackParams};
 
 /// Knob moves glide over about this long, so they never click.
 const SMOOTH_S: f32 = 0.01;
+/// The LFO's output can't cross its whole range faster than this, so a square, saw or
+/// sample-and-hold jump (or a restart or re-sync) is a quick glide instead of a click.
+const LFO_DECLICK_S: f32 = 0.002;
 
 pub const POLY_VOICES: usize = 8;
 const STACK: usize = 16;
@@ -29,6 +32,9 @@ pub struct SynthTrack {
     resonance: Smoothed,
     lfo: Lfo,
     lfo_hz: f32,
+    /// The LFO value in use, following the raw LFO no faster than `lfo_step` per sample.
+    lfo_now: f32,
+    lfo_step: f32,
     bpm: f32,
     sample_rate: f32,
     clock: u64,
@@ -56,6 +62,8 @@ impl SynthTrack {
             resonance: Smoothed::new(preset.resonance, SMOOTH_S, sample_rate),
             lfo: Lfo::new(track.index() as u32 * 7_877 + 1),
             lfo_hz: 1.0,
+            lfo_now: 0.0,
+            lfo_step: 2.0 / (LFO_DECLICK_S * sample_rate),
             bpm: 120.0,
             sample_rate,
             clock: 0,
@@ -187,7 +195,9 @@ impl SynthTrack {
 
     pub fn render(&mut self) -> f32 {
         let k = &self.knobs;
-        let lfo = self.lfo.next(k.lfo_wave, self.lfo_hz, self.sample_rate);
+        let raw = self.lfo.next(k.lfo_wave, self.lfo_hz, self.sample_rate);
+        self.lfo_now += (raw - self.lfo_now).clamp(-self.lfo_step, self.lfo_step);
+        let lfo = self.lfo_now;
         let m = VoiceMod {
             amp_env: self.amp_env,
             cutoff_hz: self.cutoff.next(),
@@ -489,6 +499,7 @@ mod tests {
         tr.sync_lfo(Some(0.0));
         assert!(rms(&render(&mut tr, 0.01)) > LOUD);
         tr.sync_lfo(Some(48.0));
+        render(&mut tr, 0.003); // the LFO's short de-click glide
         assert!(rms(&render(&mut tr, 0.01)) < SILENT);
     }
 
@@ -578,6 +589,17 @@ mod tests {
                     assert!(peak(&s) < 8.0, "{name} pitch {pitch}: peak {}", peak(&s));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn lfo_jumps_never_click() {
+        let sub = preset(Bass, "Sub Bass");
+        for wave in [LfoWave::Square, LfoWave::Saw, LfoWave::SampleHold] {
+            let p = TrackParams { lfo_wave: wave, lfo_volume: 1.0, lfo_rate: 0.6, ..TrackParams::default() };
+            let s = play(Bass, sub, p, 1.0);
+            let step = s.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+            assert!(step <= 0.02, "{wave:?}: largest step {step}");
         }
     }
 }

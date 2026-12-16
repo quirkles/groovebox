@@ -27,8 +27,17 @@ impl Lfo {
         self.held = self.noise.next();
     }
 
+    /// Jumps to `phase`. Landing just past a cycle boundary the LFO hadn't reached yet starts the
+    /// new cycle (a new sample-and-hold level); landing just short of one it already crossed stays put.
     pub fn lock(&mut self, phase: f32) {
-        self.phase = (phase as f64).rem_euclid(1.0);
+        let new = (phase as f64).rem_euclid(1.0);
+        if self.phase < 0.01 && new > 0.99 {
+            return;
+        }
+        if new < self.phase - 0.5 {
+            self.held = self.noise.next();
+        }
+        self.phase = new;
     }
 
     /// The value at the current phase (−1..=1), then moves on one sample.
@@ -116,5 +125,25 @@ mod tests {
             let v = run(&mut Lfo::new(3), wave, 3.7, 5_000);
             assert!(v.iter().all(|x| x.is_finite() && (-1.0..=1.0).contains(x)), "{wave:?}");
         }
+    }
+
+    #[test]
+    fn synced_sample_and_hold_changes_every_cycle() {
+        // As in the engine: 48 kHz, a lock at the start of every 128-sample block, a 1/8 note at 120 bpm.
+        let (sr, hz) = (48_000.0f32, 4.0f32);
+        let mut lfo = Lfo::new(11);
+        let mut per_cycle: Vec<f32> = vec![];
+        for n in 0..(400.0 * sr / hz) as usize {
+            let cycles = n as f64 * hz as f64 / sr as f64;
+            if n % 128 == 0 {
+                lfo.lock(cycles.fract() as f32);
+            }
+            let v = lfo.next(LfoWave::SampleHold, hz, sr);
+            if cycles.fract() > 0.5 && per_cycle.len() == cycles as usize {
+                per_cycle.push(v);
+            }
+        }
+        let repeats = per_cycle.windows(2).filter(|w| w[0] == w[1]).count();
+        assert_eq!(repeats, 0, "{repeats} of {} cycles kept the previous level", per_cycle.len());
     }
 }

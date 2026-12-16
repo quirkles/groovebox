@@ -155,6 +155,7 @@ The global chorus output joins the mix next to delay and reverb. It does not fee
 
 - The audio-thread rules from the original design hold. Insert delay lines (flanger, chorus, phaser) and the global chorus buffer are allocated in `Engine::new`, sized for their maximum delay.
 - Parameters that change sound continuously are smoothed on the audio thread so knob moves don't click: Cutoff, Resonance, drive, mix, sends and volume. Changing the insert type crossfades over a few milliseconds.
+- The LFO's output is slewed too (it can't cross its range in under 2 ms), so square, saw and sample-and-hold jumps, Note restarts and re-syncing on Play don't click. (Added after the final review.)
 - Synced LFOs read the transport position and tempo the engine already has (behaviour when stopped is under Trigger above).
 
 ### Testing
