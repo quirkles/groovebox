@@ -114,6 +114,28 @@ mod tests {
         }
     }
 
+    /// Level in dB over the first 200 ms of one hit at velocity 0.8: about the span the ear adds
+    /// up a short sound's loudness over.
+    fn hit_level(kit: usize, drum: u8) -> f32 {
+        let mut tr = DrumTrack::new(SR);
+        tr.set_kit(kit);
+        tr.trigger(drum, 0.8);
+        let s = render(&mut tr, 0.2);
+        10.0 * (energy(&s) / s.len() as f32).log10()
+    }
+
+    #[test]
+    fn closed_hat_sits_near_the_clap_in_every_kit() {
+        let mut off = vec![];
+        for (k, kit) in kits().iter().enumerate() {
+            let diff = hit_level(k, 3) - hit_level(k, 2);
+            if !(-3.0..=1.0).contains(&diff) {
+                off.push(format!("{} {diff:+.1} dB", kit.name));
+            }
+        }
+        assert!(off.is_empty(), "closed hat against clap: {off:?}");
+    }
+
     #[test]
     fn closed_hat_chokes_open_hat() {
         let mut tr = DrumTrack::new(SR);

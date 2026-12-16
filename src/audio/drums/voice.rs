@@ -102,7 +102,9 @@ impl DrumVoice {
                 band * shape * 2.0
             }
             DrumKind::ClosedHat | DrumKind::OpenHat => {
-                self.filter.process(self.noise.next(), base, 0.9, sample_rate).high * 0.8
+                // The closed hat is over quickly, so it gets a little more level to sound as present.
+                let gain = if self.kind == DrumKind::ClosedHat { 0.95 } else { 0.8 };
+                self.filter.process(self.noise.next(), base, 0.9, sample_rate).high * gain
             }
             DrumKind::Cowbell => {
                 let a = self.bell_a.next(Wave::Square, base, sample_rate);
