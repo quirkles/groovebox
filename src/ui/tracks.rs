@@ -7,7 +7,7 @@ use eframe::egui::{self, ComboBox, RichText};
 use super::knob::knob;
 use super::pages::{INSERT_MIX, KnobSpec, LFO_RATE, Page, insert_labels, knob_rows, pages_for};
 use crate::audio::drums::kits;
-use crate::audio::synth::presets_for;
+use crate::audio::synth::{index_of, library, library_by_kind};
 use crate::project::{InsertType, LfoSync, LfoTrigger, LfoWave, Project, TrackId, TrackParams};
 use crate::session::Session;
 
@@ -165,17 +165,28 @@ fn insert_controls(ui: &mut egui::Ui, params: &mut TrackParams, defaults: TrackP
     });
 }
 
+/// Synth tracks pick a sound from the whole library, listed under its kinds; Drums pick a kit.
 fn preset_combo(ui: &mut egui::Ui, session: &mut Session, track: TrackId) {
-    let names: Vec<&str> = if track.is_synth() {
-        presets_for(track).iter().map(|p| p.name).collect()
-    } else {
-        kits().iter().map(|k| k.name).collect()
-    };
-    let preset = &mut session.project.track_mut(track).preset;
-    let current = names.get(*preset).copied().unwrap_or("?");
-    ComboBox::from_id_salt(("preset", track.index())).width(160.0).selected_text(current).show_ui(ui, |ui| {
-        for (i, name) in names.iter().enumerate() {
-            ui.selectable_value(preset, i, *name);
+    let state = session.project.track_mut(track);
+    let combo = ComboBox::from_id_salt(("preset", track.index())).width(160.0);
+    if !track.is_synth() {
+        let current = kits().get(state.preset).map_or("?", |k| k.name);
+        combo.selected_text(current).show_ui(ui, |ui| {
+            for (i, kit) in kits().iter().enumerate() {
+                ui.selectable_value(&mut state.preset, i, kit.name);
+            }
+        });
+        return;
+    }
+    let current = index_of(track, &state.sound);
+    combo.selected_text(library()[current].name).height(480.0).show_ui(ui, |ui| {
+        for (kind, sounds) in library_by_kind() {
+            ui.label(RichText::new(kind.name()).weak().small());
+            for i in sounds {
+                if ui.selectable_label(i == current, library()[i].name).clicked() {
+                    state.sound = library()[i].name.to_owned();
+                }
+            }
         }
     });
 }

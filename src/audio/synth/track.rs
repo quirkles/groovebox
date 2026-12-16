@@ -1,7 +1,7 @@
 //! A synth track: voice allocation, poly or mono with glide, the current preset, and the
 //! sound-shaping knobs (envelope, Cutoff/Resonance, LFO) every voice reads.
 
-use super::presets::{SynthPreset, presets_for};
+use super::presets::{SynthPreset, index_of, library};
 use super::voice::{SynthVoice, VoiceMod};
 use crate::audio::dsp::env::AdsrParams;
 use crate::audio::dsp::lfo::Lfo;
@@ -24,7 +24,6 @@ pub struct SynthTrack {
     /// Mono: keys held, most recent last.
     stack: [u8; STACK],
     stack_len: usize,
-    presets: &'static [SynthPreset],
     preset: SynthPreset,
     amp_env: AdsrParams,
     knobs: TrackParams,
@@ -42,8 +41,7 @@ pub struct SynthTrack {
 
 impl SynthTrack {
     pub fn new(track: TrackId, sample_rate: f32) -> Self {
-        let presets = presets_for(track);
-        let preset = presets.first().copied().expect("synth tracks have presets");
+        let preset = library()[index_of(track, "")];
         let mut seed = 0;
         let voices = [(); POLY_VOICES].map(|_| {
             seed += 7_919;
@@ -54,7 +52,6 @@ impl SynthTrack {
             mono: track != TrackId::Chords,
             stack: [0; STACK],
             stack_len: 0,
-            presets,
             preset,
             amp_env: preset.amp_env,
             knobs: TrackParams::default(),
@@ -72,12 +69,18 @@ impl SynthTrack {
         tr
     }
 
-    /// Knob positions stay put, so the same tweaks carry over to the new preset.
+    /// Loads the library's sound number `idx`. Knob positions stay put, so the same tweaks carry
+    /// over to the new sound.
     pub fn set_preset(&mut self, idx: usize) {
-        if let Some(p) = self.presets.get(idx) {
-            self.preset = *p;
-            self.apply_knobs();
+        if let Some(p) = library().get(idx) {
+            self.set_sound(*p);
         }
+    }
+
+    /// Loads any sound, keeping the knob positions as `set_preset` does.
+    pub fn set_sound(&mut self, sound: SynthPreset) {
+        self.preset = sound;
+        self.apply_knobs();
     }
 
     pub fn set_params(&mut self, params: &TrackParams) {
@@ -242,6 +245,7 @@ fn oldest(voices: &[SynthVoice], pred: impl Fn(&SynthVoice) -> bool) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::presets::Kind;
     use crate::audio::test_util::{brightness, zero_crossings};
     use crate::project::{LfoSync, LfoTrigger, LfoWave, TrackParams};
     use TrackId::{Bass, Chords, Lead};
@@ -316,16 +320,20 @@ mod tests {
     #[test]
     fn every_preset_is_finite_and_bounded_under_a_full_chord() {
         for t in [Chords, Lead, Bass] {
-            for idx in 0..presets_for(t).len() {
+            for idx in 0..library().len() {
                 let mut tr = SynthTrack::new(t, SR);
                 tr.set_preset(idx);
                 for i in 0..8 {
                     tr.note_on(48 + 3 * i, 1.0);
                 }
                 let s = render(&mut tr, 1.0);
-                let name = presets_for(t)[idx].name;
+                let name = library()[idx].name;
+                // Bass and lead sounds are levelled for one note at a time. Eight of them stacked into
+                // a chord on Chords add up past that; the master limiter catches it, and it stays finite.
+                let one_note_kind = matches!(library()[idx].kind, Kind::Bass | Kind::Lead);
+                let limit = if t == Chords && one_note_kind { 3.0 } else { 1.5 };
                 assert!(s.iter().all(|x| x.is_finite()), "{name}");
-                assert!(peak(&s) <= 1.5, "{name} peak {}", peak(&s));
+                assert!(peak(&s) <= limit, "{name} peak {}", peak(&s));
                 assert!(peak(&s) >= 0.05, "{name} peak {}", peak(&s));
             }
         }
@@ -406,12 +414,12 @@ mod tests {
     #[test]
     fn presets_sound_as_before() {
         let mut got = vec![];
-        for t in [Chords, Lead, Bass] {
-            for (idx, preset) in presets_for(t).iter().enumerate() {
-                let f = crate::audio::test_util::fingerprint(&pinned_render(t, idx));
-                println!("        (\"{}\", [{:?}, {:?}, {:?}]),", preset.name, f[0], f[1], f[2]);
-                got.push((preset.name, f));
-            }
+        // Each sound on the track it was made for: the first five on Chords, then four each on Lead and Bass.
+        for (i, (name, _)) in EXPECTED.iter().enumerate() {
+            let t = if i < 5 { Chords } else if i < 9 { Lead } else { Bass };
+            let f = crate::audio::test_util::fingerprint(&pinned_render(t, index_of(t, name)));
+            println!("        (\"{}\", [{:?}, {:?}, {:?}]),", name, f[0], f[1], f[2]);
+            got.push((*name, f));
         }
         assert_eq!(got.len(), EXPECTED.len(), "paste the printed lines into EXPECTED");
         for ((name, f), (exp_name, exp)) in got.iter().zip(EXPECTED) {
@@ -423,7 +431,9 @@ mod tests {
     }
 
     fn preset(t: TrackId, name: &str) -> usize {
-        presets_for(t).iter().position(|p| p.name == name).expect(name)
+        let idx = index_of(t, name);
+        assert_eq!(library()[idx].name, name);
+        idx
     }
 
     fn shaped(t: TrackId, preset: usize, params: TrackParams) -> SynthTrack {
@@ -596,12 +606,12 @@ mod tests {
         };
         let down = TrackParams { env_pitch: -1.0, env_filter: -1.0, resonance: 0.0, cutoff: 0.0, ..up };
         for t in [Chords, Lead, Bass] {
-            for idx in 0..presets_for(t).len() {
+            for idx in 0..library().len() {
                 for (params, pitch) in [(up, 127), (down, 0)] {
                     let mut tr = shaped(t, idx, params);
                     tr.note_on(pitch, 1.0);
                     let s = run(&mut tr, 0.5);
-                    let name = presets_for(t)[idx].name;
+                    let name = library()[idx].name;
                     assert!(s.iter().all(|x| x.is_finite()), "{name} pitch {pitch}");
                     assert!(peak(&s) < 8.0, "{name} pitch {pitch}: peak {}", peak(&s));
                 }
@@ -618,5 +628,15 @@ mod tests {
             let step = s.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
             assert!(step <= 0.02, "{wave:?}: largest step {step}");
         }
+    }
+
+    #[test]
+    fn any_track_can_load_any_sound_and_keeps_its_voicing() {
+        let mut tr = SynthTrack::new(Lead, SR);
+        tr.set_preset(index_of(Lead, "Warm Pad"));
+        tr.note_on(60, 0.8);
+        tr.note_on(64, 0.8);
+        assert_eq!(tr.active_voices(), 1);
+        assert!(peak(&render(&mut tr, 0.5)) > 0.01);
     }
 }

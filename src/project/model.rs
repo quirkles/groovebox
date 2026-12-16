@@ -11,7 +11,11 @@ use crate::music::timing::{TICKS_PER_BAR, TICKS_PER_STEP};
 pub const NORMAL_VELOCITY: f32 = 0.8;
 pub const ACCENT_VELOCITY: f32 = 1.0;
 /// Presets on the Chords, Lead and Bass tracks, and kits on Drums.
-pub const PRESET_COUNTS: [usize; 4] = [5, 4, 4, 3];
+/// The sound each synth track (Chords, Lead, Bass) starts on.
+pub const DEFAULT_SOUNDS: [&str; 3] = ["Warm Pad", "Saw Lead", "Sub Bass"];
+
+/// How many drum kits there are.
+pub const KIT_COUNT: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TrackId {
@@ -263,7 +267,10 @@ impl Default for GlobalFx {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TrackState {
+    /// Drums: the kit's index. Synth tracks: only read from files saved before sounds had names.
     pub preset: usize,
+    /// Synth tracks: the sound's name in the sound library. Empty on Drums.
+    pub sound: String,
     pub params: TrackParams,
     pub pattern: Pattern,
 }
@@ -288,6 +295,9 @@ impl Default for Project {
     fn default() -> Self {
         let loop_bars = LoopBars::Two;
         let mut tracks: [TrackState; 4] = Default::default();
+        for (track, sound) in tracks.iter_mut().zip(DEFAULT_SOUNDS) {
+            track.sound = sound.to_owned();
+        }
         tracks[TrackId::Chords.index()].params.reverb = 0.25;
         let lead = &mut tracks[TrackId::Lead.index()].params;
         lead.reverb = 0.15;

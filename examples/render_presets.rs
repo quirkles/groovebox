@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use groovebox::audio::drums::{DrumTrack, kits};
 use groovebox::audio::dsp::insert::Insert;
-use groovebox::audio::synth::{SynthTrack, presets_for};
+use groovebox::audio::synth::{SynthTrack, index_of, library};
 use groovebox::project::{InsertType, LfoSync, LfoTrigger, LfoWave, TrackId, TrackParams};
 
 const SR: u32 = 48_000;
@@ -55,7 +55,8 @@ fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&dir)?;
     render_demos(&dir)?;
     for (track, phrase) in [(TrackId::Chords, CHORDS), (TrackId::Lead, LEAD), (TrackId::Bass, BASS)] {
-        for (idx, preset) in presets_for(track).iter().enumerate() {
+        // Every sound in the library, on each synth track it might be used on.
+        for (idx, preset) in library().iter().enumerate() {
             let mut synth = SynthTrack::new(track, SR as f32);
             synth.set_preset(idx);
             let samples = play_phrase(&mut synth, phrase);
@@ -107,7 +108,11 @@ fn play_beat(drums: &mut DrumTrack) -> Vec<f32> {
 
 /// A few of the sound-shaping controls in action, one file each.
 fn render_demos(dir: &Path) -> anyhow::Result<()> {
-    let preset = |track, name: &str| presets_for(track).iter().position(|p| p.name == name).expect(name);
+    let preset = |track, name: &str| {
+        let idx = index_of(track, name);
+        assert_eq!(library()[idx].name, name);
+        idx
+    };
     let shaped = |track, name: &str, params: TrackParams| {
         let mut synth = SynthTrack::new(track, SR as f32);
         synth.set_preset(preset(track, name));

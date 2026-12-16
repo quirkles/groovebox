@@ -1,7 +1,8 @@
 //! Works out which commands bring the audio thread in line with the project.
 
 use super::protocol::AudioCommand;
-use crate::project::{Project, TrackId};
+use super::synth::index_of;
+use crate::project::{Project, TrackId, TrackState};
 
 /// Everything the audio thread needs: 5 global commands, then 3 per track.
 pub fn full_sync(project: &Project, out: &mut Vec<AudioCommand>) {
@@ -14,8 +15,13 @@ pub fn full_sync(project: &Project, out: &mut Vec<AudioCommand>) {
         let state = project.track(track);
         out.push(AudioCommand::SetPattern { track, pattern: Box::new(state.pattern.clone()) });
         out.push(AudioCommand::SetTrackParams { track, params: state.params });
-        out.push(AudioCommand::SetPreset { track, preset: state.preset });
+        out.push(AudioCommand::SetPreset { track, preset: preset_index(track, state) });
     }
+}
+
+/// The number the audio thread knows the track's sound by: a library index, or the drum kit.
+fn preset_index(track: TrackId, state: &TrackState) -> usize {
+    if track.is_synth() { index_of(track, &state.sound) } else { state.preset }
 }
 
 /// Only the commands for what changed between `prev` and `next`.
@@ -44,8 +50,8 @@ pub fn diff_commands(prev: &Project, next: &Project, out: &mut Vec<AudioCommand>
         if a.params != b.params {
             out.push(AudioCommand::SetTrackParams { track, params: b.params });
         }
-        if a.preset != b.preset {
-            out.push(AudioCommand::SetPreset { track, preset: b.preset });
+        if preset_index(track, a) != preset_index(track, b) {
+            out.push(AudioCommand::SetPreset { track, preset: preset_index(track, b) });
         }
     }
 }
@@ -69,6 +75,8 @@ mod tests {
         assert_eq!(out.len(), 17);
         assert!(out.contains(&AudioCommand::SetTempo(110.0)));
         assert!(out.contains(&AudioCommand::SetLoopTicks(768)));
+        let warm_pad = crate::audio::synth::index_of(TrackId::Chords, "Warm Pad");
+        assert!(out.contains(&AudioCommand::SetPreset { track: TrackId::Chords, preset: warm_pad }));
     }
 
     #[test]
@@ -98,10 +106,11 @@ mod tests {
         let p = Project::default();
         let mut q = p.clone();
         q.track_mut(TrackId::Lead).params.volume = 0.3;
-        q.track_mut(TrackId::Lead).preset = 2;
+        q.track_mut(TrackId::Lead).sound = "Acid Lead".into();
         let d = diff(&p, &q);
         assert_eq!(d.len(), 2);
-        assert!(d.contains(&AudioCommand::SetPreset { track: TrackId::Lead, preset: 2 }));
+        let acid = crate::audio::synth::index_of(TrackId::Lead, "Acid Lead");
+        assert!(d.contains(&AudioCommand::SetPreset { track: TrackId::Lead, preset: acid }));
     }
 
     #[test]

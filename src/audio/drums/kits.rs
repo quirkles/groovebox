@@ -118,11 +118,11 @@ pub fn kits() -> &'static [DrumKit] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::PRESET_COUNTS;
+    use crate::project::KIT_COUNT;
 
     #[test]
     fn kit_names() {
         assert_eq!(kits().iter().map(|k| k.name).collect::<Vec<_>>(), ["808", "Tight", "Lo-fi"]);
-        assert_eq!(kits().len(), PRESET_COUNTS[3]);
+        assert_eq!(kits().len(), KIT_COUNT);
     }
 }

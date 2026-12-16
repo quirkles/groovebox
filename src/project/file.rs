@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::Context;
 
-use super::model::{PRESET_COUNTS, Pattern, Project, TrackId, TrackParams};
+use super::model::{KIT_COUNT, Pattern, Project, TrackId, TrackParams};
 
 pub const FILE_EXTENSION: &str = "groove";
 
@@ -26,6 +26,13 @@ pub fn load(path: &Path) -> anyhow::Result<Project> {
     Ok(project)
 }
 
+/// Each synth track's sounds, in the order files saved before sounds had names number them.
+const LEGACY_SOUNDS: [&[&str]; 3] = [
+    &["Warm Pad", "E-Piano", "Pluck", "Organ", "Strings"],
+    &["Saw Lead", "Square Lead", "Soft Sine", "Acid Lead"],
+    &["Sub Bass", "Acid Bass", "Pluck Bass", "FM Bass"],
+];
+
 /// `value` clamped to `lo..=hi`, or `fallback` if it isn't a number.
 fn clamp(value: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
     if value.is_finite() { value.clamp(lo, hi) } else { fallback }
@@ -41,7 +48,13 @@ pub fn sanitize(project: &mut Project) {
     let loop_ticks = project.loop_ticks();
     for id in TrackId::ALL {
         let track = project.track_mut(id);
-        if track.preset >= PRESET_COUNTS[id.index()] {
+        if let Some(legacy) = LEGACY_SOUNDS.get(id.index()) {
+            // Synth track: an old file names its sound by number in the track's own list.
+            if track.sound.is_empty() {
+                track.sound = legacy.get(track.preset).unwrap_or(&legacy[0]).to_string();
+            }
+            track.preset = 0;
+        } else if track.preset >= KIT_COUNT {
             track.preset = 0;
         }
         sanitize_params(&mut track.params);
@@ -148,6 +161,8 @@ mod tests {
         let mut v = serde_json::to_value(Project::default()).unwrap();
         v["tempo_bpm"] = 999.0.into();
         v["tracks"][0]["preset"] = 42.into();
+        v["tracks"][0].as_object_mut().unwrap().remove("sound");
+        v["tracks"][3]["preset"] = 9.into();
         v["tracks"][3]["pattern"]["notes"] = serde_json::json!([
             {"start": 0, "len": 24, "pitch": 12, "velocity": 0.8},
             {"start": 5000, "len": 24, "pitch": 0, "velocity": 0.8},
@@ -155,7 +170,7 @@ mod tests {
         ]);
         std::fs::write(&path, v.to_string()).unwrap();
         let p = load(&path).unwrap();
-        assert_eq!((p.tempo_bpm, p.tracks[0].preset), (200.0, 0));
+        assert_eq!((p.tempo_bpm, p.tracks[0].sound.as_str(), p.tracks[3].preset), (200.0, "Warm Pad", 0));
         assert_eq!(
             p.track(TrackId::Drums).pattern.notes(),
             &[Note { start: 24, len: 24, pitch: 1, velocity: 1.0 }]
@@ -175,6 +190,7 @@ mod tests {
         let mut v = serde_json::to_value(Project::default()).unwrap();
         v["tracks"][1]["params"].as_object_mut().unwrap().remove("tune");
         v["tracks"][2].as_object_mut().unwrap().remove("preset");
+        v["tracks"][2].as_object_mut().unwrap().remove("sound");
         v["tracks"][3]["pattern"].as_object_mut().unwrap().remove("notes");
         v["fx"].as_object_mut().unwrap().remove("master");
         let dir = tempfile::tempdir().unwrap();
@@ -182,7 +198,7 @@ mod tests {
         std::fs::write(&path, v.to_string()).unwrap();
         let p = load(&path).unwrap();
         assert_eq!(p.tracks[1].params.tune, 0.5);
-        assert_eq!(p.tracks[2].preset, 0);
+        assert_eq!(p.tracks[2].sound, "Sub Bass");
         assert!(p.tracks[3].pattern.notes().is_empty());
         assert_eq!(p.fx.master, 0.8);
     }
@@ -285,5 +301,28 @@ mod tests {
         let (_dir, path) = temp();
         std::fs::write(&path, v.to_string()).unwrap();
         assert!(load(&path).unwrap().tracks.iter().all(|t| t.params.pan == 0.0));
+    }
+
+    #[test]
+    fn old_per_track_numbers_load_as_the_same_sound() {
+        let mut v = serde_json::to_value(Project::default()).unwrap();
+        for (t, n) in [(0, 1), (1, 3), (2, 3)] {
+            v["tracks"][t]["preset"] = n.into();
+            v["tracks"][t].as_object_mut().unwrap().remove("sound");
+        }
+        let (_dir, path) = temp();
+        std::fs::write(&path, v.to_string()).unwrap();
+        let p = load(&path).unwrap();
+        let sounds: Vec<_> = p.tracks[..3].iter().map(|t| t.sound.as_str()).collect();
+        assert_eq!(sounds, ["E-Piano", "Acid Lead", "FM Bass"]);
+    }
+
+    #[test]
+    fn sound_names_round_trip() {
+        let mut p = Project::default();
+        p.track_mut(TrackId::Lead).sound = "Warm Pad".into();
+        let (_dir, path) = temp();
+        save(&p, &path).unwrap();
+        assert_eq!(load(&path).unwrap().track(TrackId::Lead).sound, "Warm Pad");
     }
 }
