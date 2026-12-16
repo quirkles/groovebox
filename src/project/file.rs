@@ -263,4 +263,15 @@ mod tests {
         let p = load_json(&v).tracks[0].params;
         assert_eq!((p.env_filter, p.env_pitch, p.cutoff, p.insert_knobs[1][2], p.insert_mix), (1.0, -1.0, 1.0, 0.0, 1.0));
     }
+
+    #[test]
+    fn solo_round_trips_and_old_files_have_none() {
+        let old = load_json(&serde_json::json!({"tracks": [{}, {}, {}, {}]}));
+        assert!(old.tracks.iter().all(|t| !t.params.solo));
+        let (_dir, path) = temp();
+        let mut p = Project::default();
+        p.tracks[2].params.solo = true;
+        save(&p, &path).unwrap();
+        assert!(load(&path).unwrap().tracks[2].params.solo);
+    }
 }

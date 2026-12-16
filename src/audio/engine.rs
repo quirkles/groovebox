@@ -18,7 +18,7 @@ use super::params::{FilterMode, filter_mode, volume_gain};
 use super::protocol::{AudioCommand, AudioEvent};
 use super::sequencer::{Scheduled, SeqEvent, Sequencer};
 use super::synth::SynthTrack;
-use crate::project::{GlobalFx, Pattern, TrackId, TrackParams};
+use crate::project::{GlobalFx, Pattern, TrackId, TrackParams, silenced};
 use crate::record::RawPlay;
 
 /// The limiter looks this far ahead, which delays everything by the same amount.
@@ -60,6 +60,8 @@ pub struct Engine {
     seq: Sequencer,
     patterns: [Box<Pattern>; 4],
     params: [TrackParams; 4],
+    /// Muted, or soloed out; worked out once per block.
+    silenced: [bool; 4],
     filter_modes: [FilterMode; 4],
     synths: [SynthTrack; 3],
     drums: DrumTrack,
@@ -102,6 +104,7 @@ impl Engine {
             seq,
             patterns: [(); 4].map(|_| Box::default()),
             params,
+            silenced: silenced(&params),
             filter_modes: params.map(|p| filter_mode(p.filter)),
             synths: [TrackId::Chords, TrackId::Lead, TrackId::Bass].map(|t| SynthTrack::new(t, sample_rate)),
             drums: DrumTrack::new(sample_rate),
@@ -135,8 +138,8 @@ impl Engine {
             s.sync_lfo(tick);
         }
         self.scratch.clear();
-        let muted = self.params.map(|p| p.muted);
-        self.seq.advance(frames, &self.patterns, muted, self.metronome, &mut self.scratch);
+        self.silenced = silenced(&self.params);
+        self.seq.advance(frames, &self.patterns, self.silenced, self.metronome, &mut self.scratch);
 
         let delay_len = delay_samples(self.fx.delay_time, self.bpm, self.sample_rate);
         let mut next = 0;
@@ -263,7 +266,7 @@ impl Engine {
         let (mut dry, mut reverb_send, mut delay_send, mut chorus_send) = (0.0, 0.0, 0.0, 0.0);
         for (i, &x) in raw.iter().enumerate() {
             // Muted tracks still render so their notes keep moving and don't resume frozen.
-            if self.params[i].muted {
+            if self.silenced[i] {
                 continue;
             }
             let lv = &mut self.levels[i];
@@ -621,5 +624,15 @@ mod tests {
         r.render(1.0, 2);
         let took = start.elapsed().as_secs_f32();
         assert!(took < 0.25, "1 s of audio took {took:.3} s");
+    }
+
+    #[test]
+    fn soloing_a_track_silences_the_others() {
+        let mut r = rig();
+        r.send(AudioCommand::SetTrackParams { track: Bass, params: TrackParams { solo: true, ..TrackParams::default() } });
+        r.send(on(Chords, 60));
+        assert!(r.render(0.5, 2).iter().all(|x| *x == 0.0));
+        r.send(on(Bass, 36));
+        assert!(r.render(0.5, 2).iter().any(|x| *x != 0.0));
     }
 }

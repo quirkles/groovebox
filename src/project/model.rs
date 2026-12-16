@@ -169,6 +169,8 @@ pub struct TrackParams {
     /// Drum decay, and the synth envelope's decay.
     pub decay: f32,
     pub muted: bool,
+    /// While any track is soloed, only soloed tracks are heard.
+    pub solo: bool,
     /// The synth's own low-pass filter, relative to the preset.
     pub cutoff: f32,
     pub resonance: f32,
@@ -212,6 +214,7 @@ impl Default for TrackParams {
             tune: 0.5,
             decay: 0.5,
             muted: false,
+            solo: false,
             cutoff: 0.5,
             resonance: 0.5,
             sustain: 0.5,
@@ -230,6 +233,13 @@ impl Default for TrackParams {
             chorus: 0.0,
         }
     }
+}
+
+/// Which tracks make no sound: muted ones, and, while any track is soloed, every track that isn't.
+/// Mute wins over solo.
+pub fn silenced(params: &[TrackParams; 4]) -> [bool; 4] {
+    let any_solo = params.iter().any(|p| p.solo);
+    params.map(|p| p.muted || (any_solo && !p.solo))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -407,5 +417,17 @@ pub(crate) mod tests {
         p.loop_bars = LoopBars::Four;
         p.restore(s);
         assert_eq!(p, Project::default());
+    }
+
+    #[test]
+    fn silenced_follows_mute_and_solo() {
+        let mut p = [TrackParams::default(); 4];
+        assert_eq!(silenced(&p), [false; 4]);
+        p[1].solo = true;
+        assert_eq!(silenced(&p), [true, false, true, true]);
+        p[3].solo = true;
+        assert_eq!(silenced(&p), [true, false, true, false]);
+        p[1].muted = true; // mute wins over solo
+        assert_eq!(silenced(&p), [true, true, true, false]);
     }
 }

@@ -31,6 +31,10 @@ pub fn track_panel(ui: &mut egui::Ui, session: &mut Session) {
             if ui.add(egui::Button::selectable(*muted, "M")).on_hover_text("Mute (Shift + number)").clicked() {
                 *muted = !*muted;
             }
+            let solo = &mut session.project.track_mut(track).params.solo;
+            if ui.add(egui::Button::selectable(*solo, "S")).on_hover_text("Solo: hear only soloed tracks").clicked() {
+                *solo = !*solo;
+            }
         });
     }
     ui.separator();
