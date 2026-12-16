@@ -31,6 +31,42 @@ impl Svf {
     }
 }
 
+/// The shapes a synth voice's filter can take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterType {
+    /// Low-pass, 12 dB per octave.
+    Lp12,
+    /// Low-pass, 24 dB per octave: darker and steeper.
+    Lp24,
+    /// Band-pass: only the band around the cutoff.
+    Bp,
+    /// High-pass, 12 dB per octave.
+    Hp,
+}
+
+/// A synth voice's filter: two state-variable stages, the second used only by `Lp24`.
+#[derive(Clone, Copy, Default)]
+pub struct VoiceFilter {
+    first: Svf,
+    second: Svf,
+}
+
+impl VoiceFilter {
+    pub fn process(&mut self, x: f32, ty: FilterType, cutoff_hz: f32, q: f32, sample_rate: f32) -> f32 {
+        match ty {
+            FilterType::Lp12 => self.first.process(x, cutoff_hz, q, sample_rate).low,
+            FilterType::Lp24 => {
+                // A flat first stage; the resonance rings in the second.
+                let flat = self.first.process(x, cutoff_hz, std::f32::consts::FRAC_1_SQRT_2, sample_rate).low;
+                self.second.process(flat, cutoff_hz, q, sample_rate).low
+            }
+            // Scaled so the peak stays at full level however narrow the resonance makes it.
+            FilterType::Bp => self.first.process(x, cutoff_hz, q, sample_rate).band / q.max(0.05),
+            FilterType::Hp => self.first.process(x, cutoff_hz, q, sample_rate).high,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct TrackFilter {
     svf: Svf,
@@ -112,5 +148,28 @@ mod tests {
             }
         }
         assert!((sum / 19_000.0f32).sqrt() < 0.05);
+    }
+
+    /// RMS out over in for a sine at `freq` through a voice filter at 500 Hz, Q 0.7.
+    fn gain(ty: FilterType, freq: f32) -> f32 {
+        let mut f = VoiceFilter::default();
+        let (mut sum_in, mut sum_out) = (0.0, 0.0);
+        for i in 0..40_000 {
+            let x = (TAU * freq * i as f32 / SR).sin();
+            let y = f.process(x, ty, 500.0, 0.7, SR);
+            if i >= 4_000 {
+                sum_in += x * x;
+                sum_out += y * y;
+            }
+        }
+        (sum_out / sum_in).sqrt()
+    }
+
+    #[test]
+    fn filter_types_shape_the_spectrum() {
+        assert!(gain(FilterType::Lp24, 2_000.0) < 0.5 * gain(FilterType::Lp12, 2_000.0));
+        assert!(gain(FilterType::Hp, 100.0) < 0.2 && gain(FilterType::Hp, 4_000.0) > 0.8);
+        assert!(gain(FilterType::Bp, 500.0) > 4.0 * gain(FilterType::Bp, 4_000.0));
+        assert!((gain(FilterType::Lp12, 50.0) - 1.0).abs() < 0.05);
     }
 }

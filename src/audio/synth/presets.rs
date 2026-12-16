@@ -1,6 +1,7 @@
 //! The synth sounds. Names are fixed by the spec; the numbers get tuned by ear.
 
 use crate::audio::dsp::env::AdsrParams;
+use crate::audio::dsp::filter::FilterType;
 use crate::audio::dsp::osc::Wave;
 use crate::project::{DEFAULT_SOUNDS, TrackId};
 
@@ -45,10 +46,9 @@ impl Kind {
     }
 }
 
+/// The classic synth: two oscillators per copy, up to seven detuned copies, a sub and noise.
 #[derive(Clone, Copy, Debug)]
-pub struct SynthPreset {
-    pub name: &'static str,
-    pub kind: Kind,
+pub struct Analog {
     pub osc1: Wave,
     pub osc2: Wave,
     pub osc2_semitones: f32,
@@ -58,8 +58,36 @@ pub struct SynthPreset {
     /// A sine an octave below.
     pub sub_level: f32,
     pub noise_level: f32,
-    /// When set, the voice is FM and the oscillator fields are ignored.
-    pub fm: Option<Fm>,
+    /// 0.05..=0.95, used by Wave::Pulse.
+    pub pulse_width: f32,
+    /// 1..=7 copies of the oscillator pair per note.
+    pub unison: u8,
+    /// Cents between the lowest and highest copy.
+    pub unison_detune_cents: f32,
+    /// 0..=1: 0 puts every copy in the centre.
+    pub width: f32,
+}
+
+/// How a sound makes its raw tone, before the filter.
+#[derive(Clone, Copy, Debug)]
+pub enum Engine {
+    Analog(Analog),
+    Fm(Fm),
+}
+
+/// A note starts `semitones` above its pitch and falls to it over `time` seconds.
+#[derive(Clone, Copy, Debug)]
+pub struct PitchDrop {
+    pub semitones: f32,
+    pub time: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SynthPreset {
+    pub name: &'static str,
+    pub kind: Kind,
+    pub engine: Engine,
+    pub filter_type: FilterType,
     pub cutoff_hz: f32,
     /// Filter Q: 0.7 is flat, higher rings.
     pub resonance: f32,
@@ -67,18 +95,20 @@ pub struct SynthPreset {
     pub filter_env_hz: f32,
     pub filter_env: AdsrParams,
     pub amp_env: AdsrParams,
+    /// Saturation after the filter: 0 = clean.
+    pub drive: f32,
+    pub pitch_drop: PitchDrop,
     /// Seconds to slide between legato notes (mono tracks only).
     pub glide: f32,
     pub gain: f32,
 }
 
-const fn env(attack: f32, decay: f32, sustain: f32, release: f32) -> AdsrParams {
+pub(crate) const fn env(attack: f32, decay: f32, sustain: f32, release: f32) -> AdsrParams {
     AdsrParams { attack, decay, sustain, release }
 }
 
-const BASE: SynthPreset = SynthPreset {
-    name: "",
-    kind: Kind::Lead,
+/// What every analog sound starts from: one copy, in the centre, a square-shaped pulse.
+pub(crate) const BASE_ANALOG: Analog = Analog {
     osc1: Wave::Saw,
     osc2: Wave::Saw,
     osc2_semitones: 0.0,
@@ -86,12 +116,25 @@ const BASE: SynthPreset = SynthPreset {
     osc_mix: 0.0,
     sub_level: 0.0,
     noise_level: 0.0,
-    fm: None,
+    pulse_width: 0.5,
+    unison: 1,
+    unison_detune_cents: 0.0,
+    width: 0.0,
+};
+
+/// What every sound starts from: analog, 12 dB low-pass, no drive, no pitch drop.
+pub(crate) const BASE: SynthPreset = SynthPreset {
+    name: "",
+    kind: Kind::Lead,
+    engine: Engine::Analog(BASE_ANALOG),
+    filter_type: FilterType::Lp12,
     cutoff_hz: 4_000.0,
     resonance: 0.7,
     filter_env_hz: 0.0,
     filter_env: env(0.01, 0.2, 0.0, 0.2),
     amp_env: env(0.005, 0.2, 0.8, 0.2),
+    drive: 0.0,
+    pitch_drop: PitchDrop { semitones: 0.0, time: 0.1 },
     glide: 0.0,
     gain: 0.3,
 };
@@ -101,9 +144,12 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Sub Bass",
         kind: Kind::Bass,
-        osc1: Wave::Sine,
-        osc2: Wave::Triangle,
-        osc_mix: 0.2,
+        engine: Engine::Analog(Analog {
+            osc1: Wave::Sine,
+            osc2: Wave::Triangle,
+            osc_mix: 0.2,
+            ..BASE_ANALOG
+        }),
         cutoff_hz: 800.0,
         amp_env: env(0.005, 0.2, 0.9, 0.12),
         gain: 0.55,
@@ -124,9 +170,12 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Pluck Bass",
         kind: Kind::Bass,
-        osc1: Wave::Square,
-        osc_mix: 0.5,
-        sub_level: 0.4,
+        engine: Engine::Analog(Analog {
+            osc1: Wave::Square,
+            osc_mix: 0.5,
+            sub_level: 0.4,
+            ..BASE_ANALOG
+        }),
         cutoff_hz: 300.0,
         resonance: 1.0,
         filter_env_hz: 1_500.0,
@@ -138,7 +187,7 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "FM Bass",
         kind: Kind::Bass,
-        fm: Some(Fm { ratio: 1.0, index: 3.0, index_decay: 0.25 }),
+        engine: Engine::Fm(Fm { ratio: 1.0, index: 3.0, index_decay: 0.25 }),
         cutoff_hz: 3_000.0,
         amp_env: env(0.002, 0.4, 0.5, 0.1),
         gain: 0.45,
@@ -147,7 +196,7 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "E-Piano",
         kind: Kind::Keys,
-        fm: Some(Fm { ratio: 1.0, index: 1.8, index_decay: 0.5 }),
+        engine: Engine::Fm(Fm { ratio: 1.0, index: 1.8, index_decay: 0.5 }),
         cutoff_hz: 8_000.0,
         amp_env: env(0.002, 1.5, 0.15, 0.4),
         gain: 0.22,
@@ -156,11 +205,14 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Organ",
         kind: Kind::Organ,
-        osc1: Wave::Sine,
-        osc2: Wave::Sine,
-        osc2_semitones: 12.0,
-        osc_mix: 0.4,
-        sub_level: 0.5,
+        engine: Engine::Analog(Analog {
+            osc1: Wave::Sine,
+            osc2: Wave::Sine,
+            osc2_semitones: 12.0,
+            osc_mix: 0.4,
+            sub_level: 0.5,
+            ..BASE_ANALOG
+        }),
         cutoff_hz: 6_000.0,
         amp_env: env(0.01, 0.1, 1.0, 0.08),
         gain: 0.14,
@@ -169,8 +221,11 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Warm Pad",
         kind: Kind::Pad,
-        osc2_detune_cents: 12.0,
-        osc_mix: 0.5,
+        engine: Engine::Analog(Analog {
+            osc2_detune_cents: 12.0,
+            osc_mix: 0.5,
+            ..BASE_ANALOG
+        }),
         cutoff_hz: 900.0,
         resonance: 0.8,
         filter_env_hz: 600.0,
@@ -182,8 +237,11 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Strings",
         kind: Kind::Pad,
-        osc2_detune_cents: 18.0,
-        osc_mix: 0.5,
+        engine: Engine::Analog(Analog {
+            osc2_detune_cents: 18.0,
+            osc_mix: 0.5,
+            ..BASE_ANALOG
+        }),
         cutoff_hz: 2_500.0,
         amp_env: env(0.5, 0.5, 0.9, 1.0),
         gain: 0.15,
@@ -192,8 +250,11 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Saw Lead",
         kind: Kind::Lead,
-        osc2_detune_cents: 8.0,
-        osc_mix: 0.5,
+        engine: Engine::Analog(Analog {
+            osc2_detune_cents: 8.0,
+            osc_mix: 0.5,
+            ..BASE_ANALOG
+        }),
         cutoff_hz: 2_500.0,
         resonance: 1.0,
         filter_env_hz: 2_000.0,
@@ -206,10 +267,13 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Square Lead",
         kind: Kind::Lead,
-        osc1: Wave::Square,
-        osc2: Wave::Square,
-        osc2_semitones: 12.0,
-        osc_mix: 0.25,
+        engine: Engine::Analog(Analog {
+            osc1: Wave::Square,
+            osc2: Wave::Square,
+            osc2_semitones: 12.0,
+            osc_mix: 0.25,
+            ..BASE_ANALOG
+        }),
         cutoff_hz: 3_000.0,
         resonance: 0.8,
         amp_env: env(0.005, 0.2, 0.8, 0.2),
@@ -220,9 +284,12 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Soft Sine",
         kind: Kind::Lead,
-        osc1: Wave::Sine,
-        osc2: Wave::Triangle,
-        osc_mix: 0.2,
+        engine: Engine::Analog(Analog {
+            osc1: Wave::Sine,
+            osc2: Wave::Triangle,
+            osc_mix: 0.2,
+            ..BASE_ANALOG
+        }),
         cutoff_hz: 5_000.0,
         amp_env: env(0.05, 0.2, 0.9, 0.4),
         glide: 0.08,
@@ -244,8 +311,11 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Pluck",
         kind: Kind::PluckBell,
-        osc2: Wave::Square,
-        osc_mix: 0.3,
+        engine: Engine::Analog(Analog {
+            osc2: Wave::Square,
+            osc_mix: 0.3,
+            ..BASE_ANALOG
+        }),
         cutoff_hz: 400.0,
         resonance: 1.2,
         filter_env_hz: 4_000.0,

@@ -245,7 +245,8 @@ fn oldest(voices: &[SynthVoice], pred: impl Fn(&SynthVoice) -> bool) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::presets::Kind;
+    use super::super::presets::{Analog, BASE, BASE_ANALOG, Engine, Fm, Kind, PitchDrop, env};
+    use crate::audio::dsp::osc::Wave;
     use crate::audio::test_util::{brightness, zero_crossings};
     use crate::project::{LfoSync, LfoTrigger, LfoWave, TrackParams};
     use TrackId::{Bass, Chords, Lead};
@@ -261,7 +262,6 @@ mod tests {
         (0..(secs * SR) as usize).map(|_| mid(tr.render())).collect()
     }
 
-    #[allow(dead_code)]
     fn render_stereo(tr: &mut SynthTrack, secs: f32) -> Vec<(f32, f32)> {
         (0..(secs * SR) as usize).map(|_| tr.render()).collect()
     }
@@ -394,9 +394,210 @@ mod tests {
         ("FM Bass", [256.10539516311064, 1533.8985142513436, 0.0011200287788099093]),
     ];
 
-    fn pinned_render(t: TrackId, idx: usize) -> Vec<f32> {
+    /// The 13 first sounds exactly as they were made, each with the track `EXPECTED` heard it on.
+    /// Kept here so retuning the library can't hide a change in the engine itself.
+    const ORIGINAL_SOUNDS: [(TrackId, SynthPreset); 13] = [
+        (Chords,
+        SynthPreset {
+            name: "Warm Pad",
+            kind: Kind::Pad,
+            engine: Engine::Analog(Analog {
+                osc2_detune_cents: 12.0,
+                osc_mix: 0.5,
+                ..BASE_ANALOG
+            }),
+            cutoff_hz: 900.0,
+            resonance: 0.8,
+            filter_env_hz: 600.0,
+            filter_env: env(0.6, 1.0, 0.4, 1.0),
+            amp_env: env(0.35, 0.5, 0.85, 1.2),
+            gain: 0.16,
+            ..BASE
+        },),
+        (Chords,
+        SynthPreset {
+            name: "E-Piano",
+            kind: Kind::Keys,
+            engine: Engine::Fm(Fm { ratio: 1.0, index: 1.8, index_decay: 0.5 }),
+            cutoff_hz: 8_000.0,
+            amp_env: env(0.002, 1.5, 0.15, 0.4),
+            gain: 0.22,
+            ..BASE
+        },),
+        (Chords,
+        SynthPreset {
+            name: "Pluck",
+            kind: Kind::PluckBell,
+            engine: Engine::Analog(Analog {
+                osc2: Wave::Square,
+                osc_mix: 0.3,
+                ..BASE_ANALOG
+            }),
+            cutoff_hz: 400.0,
+            resonance: 1.2,
+            filter_env_hz: 4_000.0,
+            filter_env: env(0.001, 0.25, 0.0, 0.2),
+            amp_env: env(0.002, 0.6, 0.0, 0.3),
+            gain: 0.2,
+            ..BASE
+        },),
+        (Chords,
+        SynthPreset {
+            name: "Organ",
+            kind: Kind::Organ,
+            engine: Engine::Analog(Analog {
+                osc1: Wave::Sine,
+                osc2: Wave::Sine,
+                osc2_semitones: 12.0,
+                osc_mix: 0.4,
+                sub_level: 0.5,
+                ..BASE_ANALOG
+            }),
+            cutoff_hz: 6_000.0,
+            amp_env: env(0.01, 0.1, 1.0, 0.08),
+            gain: 0.14,
+            ..BASE
+        },),
+        (Chords,
+        SynthPreset {
+            name: "Strings",
+            kind: Kind::Pad,
+            engine: Engine::Analog(Analog {
+                osc2_detune_cents: 18.0,
+                osc_mix: 0.5,
+                ..BASE_ANALOG
+            }),
+            cutoff_hz: 2_500.0,
+            amp_env: env(0.5, 0.5, 0.9, 1.0),
+            gain: 0.15,
+            ..BASE
+        },),
+        (Lead,
+        SynthPreset {
+            name: "Saw Lead",
+            kind: Kind::Lead,
+            engine: Engine::Analog(Analog {
+                osc2_detune_cents: 8.0,
+                osc_mix: 0.5,
+                ..BASE_ANALOG
+            }),
+            cutoff_hz: 2_500.0,
+            resonance: 1.0,
+            filter_env_hz: 2_000.0,
+            filter_env: env(0.005, 0.3, 0.3, 0.3),
+            amp_env: env(0.005, 0.2, 0.8, 0.25),
+            glide: 0.05,
+            gain: 0.32,
+            ..BASE
+        },),
+        (Lead,
+        SynthPreset {
+            name: "Square Lead",
+            kind: Kind::Lead,
+            engine: Engine::Analog(Analog {
+                osc1: Wave::Square,
+                osc2: Wave::Square,
+                osc2_semitones: 12.0,
+                osc_mix: 0.25,
+                ..BASE_ANALOG
+            }),
+            cutoff_hz: 3_000.0,
+            resonance: 0.8,
+            amp_env: env(0.005, 0.2, 0.8, 0.2),
+            glide: 0.04,
+            gain: 0.3,
+            ..BASE
+        },),
+        (Lead,
+        SynthPreset {
+            name: "Soft Sine",
+            kind: Kind::Lead,
+            engine: Engine::Analog(Analog {
+                osc1: Wave::Sine,
+                osc2: Wave::Triangle,
+                osc_mix: 0.2,
+                ..BASE_ANALOG
+            }),
+            cutoff_hz: 5_000.0,
+            amp_env: env(0.05, 0.2, 0.9, 0.4),
+            glide: 0.08,
+            gain: 0.4,
+            ..BASE
+        },),
+        (Lead,
+        SynthPreset {
+            name: "Acid Lead",
+            kind: Kind::Lead,
+            cutoff_hz: 500.0,
+            resonance: 3.5,
+            filter_env_hz: 3_000.0,
+            filter_env: env(0.001, 0.18, 0.0, 0.1),
+            amp_env: env(0.002, 0.3, 0.7, 0.15),
+            glide: 0.06,
+            gain: 0.3,
+            ..BASE
+        },),
+        (Bass,
+        SynthPreset {
+            name: "Sub Bass",
+            kind: Kind::Bass,
+            engine: Engine::Analog(Analog {
+                osc1: Wave::Sine,
+                osc2: Wave::Triangle,
+                osc_mix: 0.2,
+                ..BASE_ANALOG
+            }),
+            cutoff_hz: 800.0,
+            amp_env: env(0.005, 0.2, 0.9, 0.12),
+            gain: 0.55,
+            ..BASE
+        },),
+        (Bass,
+        SynthPreset {
+            name: "Acid Bass",
+            kind: Kind::Bass,
+            cutoff_hz: 300.0,
+            resonance: 3.0,
+            filter_env_hz: 2_500.0,
+            filter_env: env(0.001, 0.2, 0.0, 0.1),
+            amp_env: env(0.002, 0.3, 0.6, 0.1),
+            glide: 0.06,
+            gain: 0.4,
+            ..BASE
+        },),
+        (Bass,
+        SynthPreset {
+            name: "Pluck Bass",
+            kind: Kind::Bass,
+            engine: Engine::Analog(Analog {
+                osc1: Wave::Square,
+                osc_mix: 0.5,
+                sub_level: 0.4,
+                ..BASE_ANALOG
+            }),
+            cutoff_hz: 300.0,
+            resonance: 1.0,
+            filter_env_hz: 1_500.0,
+            filter_env: env(0.001, 0.15, 0.0, 0.1),
+            amp_env: env(0.002, 0.35, 0.0, 0.1),
+            gain: 0.45,
+            ..BASE
+        },),
+        (Bass,
+        SynthPreset {
+            name: "FM Bass",
+            kind: Kind::Bass,
+            engine: Engine::Fm(Fm { ratio: 1.0, index: 3.0, index_decay: 0.25 }),
+            cutoff_hz: 3_000.0,
+            amp_env: env(0.002, 0.4, 0.5, 0.1),
+            gain: 0.45,
+            ..BASE
+        },),
+    ];
+
+    fn pinned_render(t: TrackId, sound: SynthPreset) -> Vec<f32> {
         let mut tr = SynthTrack::new(t, PIN_SR);
-        tr.set_preset(idx);
+        tr.set_sound(sound);
         tr.set_tempo(120.0);
         tr.set_params(&TrackParams::default());
         let n = (0.3 * PIN_SR) as usize;
@@ -414,12 +615,10 @@ mod tests {
     #[test]
     fn presets_sound_as_before() {
         let mut got = vec![];
-        // Each sound on the track it was made for: the first five on Chords, then four each on Lead and Bass.
-        for (i, (name, _)) in EXPECTED.iter().enumerate() {
-            let t = if i < 5 { Chords } else if i < 9 { Lead } else { Bass };
-            let f = crate::audio::test_util::fingerprint(&pinned_render(t, index_of(t, name)));
-            println!("        (\"{}\", [{:?}, {:?}, {:?}]),", name, f[0], f[1], f[2]);
-            got.push((*name, f));
+        for (t, sound) in ORIGINAL_SOUNDS {
+            let f = crate::audio::test_util::fingerprint(&pinned_render(t, sound));
+            println!("        (\"{}\", [{:?}, {:?}, {:?}]),", sound.name, f[0], f[1], f[2]);
+            got.push((sound.name, f));
         }
         assert_eq!(got.len(), EXPECTED.len(), "paste the printed lines into EXPECTED");
         for ((name, f), (exp_name, exp)) in got.iter().zip(EXPECTED) {
@@ -638,5 +837,90 @@ mod tests {
         tr.note_on(64, 0.8);
         assert_eq!(tr.active_voices(), 1);
         assert!(peak(&render(&mut tr, 0.5)) > 0.01);
+    }
+
+    fn analog(a: Analog) -> SynthPreset {
+        SynthPreset { engine: Engine::Analog(a), ..BASE }
+    }
+
+    /// Plays `pitches` on a Chords track with default knobs; the left and right sides.
+    fn held_stereo(sound: SynthPreset, pitches: &[u8], secs: f32) -> (Vec<f32>, Vec<f32>) {
+        let mut tr = SynthTrack::new(Chords, SR);
+        tr.set_sound(sound);
+        for &p in pitches {
+            tr.note_on(p, 0.8);
+        }
+        render_stereo(&mut tr, secs).into_iter().unzip()
+    }
+
+    fn held_mid(sound: SynthPreset, pitches: &[u8], secs: f32) -> Vec<f32> {
+        let (l, r) = held_stereo(sound, pitches, secs);
+        l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect()
+    }
+
+    /// RMS of the difference between two renders.
+    fn differ(a: &[f32], b: &[f32]) -> f32 {
+        let d: Vec<f32> = a.iter().zip(b).map(|(x, y)| x - y).collect();
+        rms(&d)
+    }
+
+    #[test]
+    fn unison_spreads_copies_across_left_and_right() {
+        let wide = analog(Analog { unison: 5, unison_detune_cents: 20.0, width: 1.0, ..BASE_ANALOG });
+        let narrow = analog(Analog {
+            width: 0.0,
+            ..match wide.engine {
+                Engine::Analog(a) => a,
+                _ => unreachable!(),
+            }
+        });
+        let (l, r) = held_stereo(wide, &[60], 0.5);
+        assert!(differ(&l, &r) > 0.05 * rms(&l));
+        let (l, r) = held_stereo(narrow, &[60], 0.5);
+        assert_eq!(l, r);
+    }
+
+    #[test]
+    fn unison_keeps_about_the_same_loudness() {
+        let one = held_mid(analog(BASE_ANALOG), &[60], 0.5);
+        let seven = held_mid(analog(Analog { unison: 7, unison_detune_cents: 25.0, ..BASE_ANALOG }), &[60], 0.5);
+        let db = 20.0 * (rms(&seven) / rms(&one)).log10();
+        assert!(db.abs() < 3.0, "{db} dB");
+    }
+
+    #[test]
+    fn pitch_drop_starts_high_and_lands_on_the_note() {
+        let s = SynthPreset {
+            pitch_drop: PitchDrop { semitones: 12.0, time: 0.1 },
+            ..analog(Analog { osc1: Wave::Sine, osc_mix: 0.0, ..BASE_ANALOG })
+        };
+        let mid = held_mid(s, &[57], 0.5); // A3 = 220 Hz
+        let hz = |a: f32, b: f32| zero_crossings(&mid[(a * SR) as usize..(b * SR) as usize]) as f32 / 2.0 / (b - a);
+        assert!(hz(0.0, 0.01) > 1.5 * hz(0.3, 0.4));
+        assert!((hz(0.3, 0.4) - 220.0).abs() < 7.0);
+    }
+
+    #[test]
+    fn switching_sound_mid_chord_stays_finite_and_bounded() {
+        let mut tr = SynthTrack::new(Chords, SR);
+        tr.set_sound(analog(Analog { unison: 7, unison_detune_cents: 30.0, width: 1.0, ..BASE_ANALOG }));
+        for i in 0..8 {
+            tr.note_on(48 + 3 * i, 1.0);
+        }
+        let before = render_stereo(&mut tr, 0.2);
+        assert!(before.iter().all(|(l, r)| l.is_finite() && r.is_finite() && l.abs() <= 1.5 && r.abs() <= 1.5));
+        tr.set_preset(index_of(Bass, "Sub Bass"));
+        let after = render_stereo(&mut tr, 0.5);
+        // Eight bass notes stacked on Chords are louder than a pad even played fresh (see the
+        // full-chord test), so the switch is held to the same chord started on Sub Bass.
+        let mut fresh = SynthTrack::new(Chords, SR);
+        fresh.set_preset(index_of(Bass, "Sub Bass"));
+        for i in 0..8 {
+            fresh.note_on(48 + 3 * i, 1.0);
+        }
+        let side_peak = |s: &[(f32, f32)]| s.iter().fold(0.0f32, |m, (l, r)| m.max(l.abs()).max(r.abs()));
+        let fresh_peak = side_peak(&render_stereo(&mut fresh, 0.5));
+        assert!(after.iter().all(|(l, r)| l.is_finite() && r.is_finite()));
+        assert!(side_peak(&after) <= 1.25 * fresh_peak, "{} vs {fresh_peak}", side_peak(&after));
     }
 }

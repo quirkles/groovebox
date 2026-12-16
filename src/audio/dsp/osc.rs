@@ -6,6 +6,8 @@ pub enum Wave {
     Triangle,
     Saw,
     Square,
+    /// A square whose high part lasts `pulse_width` of the cycle.
+    Pulse,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -16,6 +18,11 @@ pub struct Osc {
 impl Osc {
     /// The next sample. Saw and square are band-limited with PolyBLEP so they don't alias harshly.
     pub fn next(&mut self, wave: Wave, freq: f32, sample_rate: f32) -> f32 {
+        self.next_with_width(wave, freq, 0.5, sample_rate)
+    }
+
+    /// As `next`, with the share of the cycle a pulse wave spends high (0.05..=0.95).
+    pub fn next_with_width(&mut self, wave: Wave, freq: f32, pulse_width: f32, sample_rate: f32) -> f32 {
         let dt = (freq / sample_rate).clamp(0.0, 0.5);
         let t = self.phase;
         let out = match wave {
@@ -26,12 +33,23 @@ impl Osc {
                 let naive = if t < 0.5 { 1.0 } else { -1.0 };
                 naive + poly_blep(t, dt) - poly_blep((t + 0.5).fract(), dt)
             }
+            Wave::Pulse => {
+                let w = pulse_width.clamp(0.05, 0.95);
+                let naive = if t < w { 1.0 } else { -1.0 };
+                // Less the wave's average, so a narrow pulse doesn't push the speaker to one side.
+                naive + poly_blep(t, dt) - poly_blep((t + 1.0 - w).fract(), dt) - (2.0 * w - 1.0)
+            }
         };
         self.phase += dt;
         if self.phase >= 1.0 {
             self.phase -= 1.0;
         }
         out
+    }
+
+    /// Where in its cycle the oscillator is, 0..1.
+    pub fn set_phase(&mut self, phase: f32) {
+        self.phase = phase.rem_euclid(1.0);
     }
 
     pub fn reset(&mut self) {
@@ -110,5 +128,13 @@ mod tests {
         let mean = s.iter().sum::<f32>() / s.len() as f32;
         assert!(max_abs <= 1.0 && max_abs > 0.9);
         assert!(mean.abs() < 0.02, "{mean}");
+    }
+
+    #[test]
+    fn pulse_width_sets_the_share_of_the_cycle_spent_high() {
+        let mut osc = Osc::default();
+        let s: Vec<f32> = (0..48_000).map(|_| osc.next_with_width(Wave::Pulse, 100.0, 0.25, 48_000.0)).collect();
+        let high = s.iter().filter(|x| **x > 0.0).count() as f32 / s.len() as f32;
+        assert!((high - 0.25).abs() < 0.02, "{high}");
     }
 }

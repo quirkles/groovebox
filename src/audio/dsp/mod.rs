@@ -1,6 +1,7 @@
 pub mod chorus;
 pub mod delay;
 pub mod delay_line;
+pub mod drive;
 pub mod env;
 pub mod filter;
 pub mod insert;

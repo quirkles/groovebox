@@ -2,9 +2,11 @@
 
 use std::f32::consts::TAU;
 
-use super::presets::SynthPreset;
+use super::analog::UnisonBank;
+use super::presets::{Engine, SynthPreset};
+use crate::audio::dsp::drive::drive;
 use crate::audio::dsp::env::{Adsr, AdsrParams};
-use crate::audio::dsp::filter::Svf;
+use crate::audio::dsp::filter::VoiceFilter;
 use crate::audio::dsp::osc::{Noise, Osc, Wave};
 use crate::audio::params::midi_to_hz;
 
@@ -26,18 +28,22 @@ pub(super) struct VoiceMod {
 
 #[derive(Clone, Copy)]
 pub(super) struct SynthVoice {
-    osc1: Osc,
-    osc2: Osc,
+    bank: UnisonBank,
     sub: Osc,
     noise: Noise,
     carrier_phase: f32,
     modulator_phase: f32,
     fm_brightness: f32,
-    filter: Svf,
+    /// Left and right.
+    filter: [VoiceFilter; 2],
     amp: Adsr,
     filter_env: Adsr,
     freq: f32,
     target_freq: f32,
+    /// How much of the sound's pitch drop is still to fall: 1 at note start, settling to 0.
+    drop: f32,
+    /// The note started from silence: the unison copies get scattered on its first sample.
+    scatter: bool,
     pub pitch: u8,
     pub velocity: f32,
     pub gate: bool,
@@ -48,18 +54,19 @@ pub(super) struct SynthVoice {
 impl SynthVoice {
     pub fn new(seed: u32) -> Self {
         SynthVoice {
-            osc1: Osc::default(),
-            osc2: Osc::default(),
+            bank: UnisonBank::default(),
             sub: Osc::default(),
             noise: Noise::new(seed),
             carrier_phase: 0.0,
             modulator_phase: 0.0,
             fm_brightness: 0.0,
-            filter: Svf::default(),
+            filter: [VoiceFilter::default(); 2],
             amp: Adsr::default(),
             filter_env: Adsr::default(),
             freq: 440.0,
             target_freq: 440.0,
+            drop: 0.0,
+            scatter: false,
             pitch: 69,
             velocity: 0.0,
             gate: false,
@@ -70,6 +77,8 @@ impl SynthVoice {
     /// Starts a note, retriggering the envelopes. `slide` keeps the current pitch and glides from it.
     pub fn start(&mut self, pitch: u8, velocity: f32, age: u64, slide: bool) {
         let freq = midi_to_hz(pitch as f32);
+        self.scatter = self.amp.is_idle();
+        self.drop = 1.0;
         if !slide || self.amp.is_idle() {
             self.freq = freq;
         }
@@ -115,32 +124,42 @@ impl SynthVoice {
         }
         let amp = self.amp.next(&m.amp_env, sample_rate);
         // Kept below Nyquist so the oscillators never fold over or blow up.
-        let bend = m.env_pitch_semi * amp + m.lfo_pitch_semi;
+        let mut bend = m.env_pitch_semi * amp + m.lfo_pitch_semi;
+        if self.drop > 1e-4 {
+            bend += p.pitch_drop.semitones * self.drop;
+            // About 98% of the way down after `time`.
+            self.drop *= (-4.0 / (p.pitch_drop.time.max(0.001) * sample_rate)).exp();
+        }
         let freq = (self.freq * (bend / 12.0).exp2()).min(0.45 * sample_rate);
-        let raw = match p.fm {
-            Some(fm) => {
+        let (raw_l, raw_r) = match p.engine {
+            Engine::Fm(fm) => {
                 self.fm_brightness *= (-1.0 / (fm.index_decay.max(0.01) * sample_rate)).exp();
                 let index = fm.index * (0.2 + 0.8 * self.fm_brightness);
                 let modulator = (TAU * self.modulator_phase).sin();
                 let out = (TAU * self.carrier_phase + index * modulator).sin();
                 self.carrier_phase = (self.carrier_phase + freq / sample_rate).fract();
                 self.modulator_phase = (self.modulator_phase + fm.ratio * freq / sample_rate).fract();
-                out
+                (out, out)
             }
-            None => {
-                let ratio = 2.0f32.powf((p.osc2_semitones + p.osc2_detune_cents / 100.0) / 12.0);
-                let a = self.osc1.next(p.osc1, freq, sample_rate);
-                let b = self.osc2.next(p.osc2, (freq * ratio).min(0.45 * sample_rate), sample_rate);
+            Engine::Analog(a) => {
+                if std::mem::take(&mut self.scatter) && a.unison > 1 {
+                    self.bank.scatter(&mut self.noise);
+                }
+                let (l, r) = self.bank.render(&a, freq, sample_rate);
                 let sub = self.sub.next(Wave::Sine, freq * 0.5, sample_rate);
                 let n = self.noise.next();
-                a * (1.0 - p.osc_mix) + b * p.osc_mix + sub * p.sub_level + n * p.noise_level
+                (l + sub * a.sub_level + n * a.noise_level, r + sub * a.sub_level + n * a.noise_level)
             }
         };
         let env = self.filter_env.next(&p.filter_env, sample_rate);
         let moved = m.cutoff_hz * (m.env_filter_oct * amp + m.lfo_filter_oct).exp2();
         let cutoff = (moved + p.filter_env_hz * env).clamp(20.0, 18_000.0);
-        let filtered = self.filter.process(raw, cutoff, m.resonance, sample_rate).low;
-        let out = filtered * amp * self.velocity * p.gain;
-        (out, out)
+        let [fl, fr] = &mut self.filter;
+        let l = fl.process(raw_l, p.filter_type, cutoff, m.resonance, sample_rate);
+        let r = fr.process(raw_r, p.filter_type, cutoff, m.resonance, sample_rate);
+        (
+            drive(l, p.drive) * amp * self.velocity * p.gain,
+            drive(r, p.drive) * amp * self.velocity * p.gain,
+        )
     }
 }
