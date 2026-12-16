@@ -276,4 +276,57 @@ mod tests {
         assert_eq!(tr.gated_pitch(), Some(72));
         assert_eq!(tr.active_voices(), 1);
     }
+
+    const PIN_SR: f32 = 44_100.0;
+
+    /// Today's sound of every preset, recorded before the sound-shaping controls were added.
+    const EXPECTED: &[(&str, [f64; 3])] = &[
+        ("Warm Pad", [34.26911924554045, 709.2523405230331, 0.5460219922787932]),
+        ("E-Piano", [155.26507139993035, 1201.394554746575, -0.01231399598777398]),
+        ("Pluck", [6.916877594213346, 165.00086890698188, 0.0007364333438144024]),
+        ("Organ", [189.59459319311026, 1317.6241982345978, 0.10392715493924388]),
+        ("Strings", [18.78329050815134, 475.4076371312892, 0.008388510739826932]),
+        ("Saw Lead", [99.20608320701243, 991.8156127678321, -0.0025625235442112678]),
+        ("Square Lead", [318.2343389919048, 2045.9021311180754, -0.0005718524858153145]),
+        ("Soft Sine", [373.1699695120731, 2248.890650735116, -0.02128666957713487]),
+        ("Acid Lead", [367.98291210408405, 2034.5765931943256, -0.028988618702163703]),
+        ("Sub Bass", [674.3551819550653, 2800.315025261338, -0.0023327697941472195]),
+        ("Acid Bass", [356.95608565023053, 1842.6129308550817, 0.039763980559763885]),
+        ("Pluck Bass", [23.13841992360987, 235.1224838350121, -0.007113040175258218]),
+        ("FM Bass", [256.10539516311064, 1533.8985142513436, 0.0011200287788099093]),
+    ];
+
+    fn pinned_render(t: TrackId, idx: usize) -> Vec<f32> {
+        let mut tr = SynthTrack::new(t, PIN_SR);
+        tr.set_preset(idx);
+        let n = (0.3 * PIN_SR) as usize;
+        for p in [60, 64, 67] {
+            tr.note_on(p, 0.8);
+        }
+        let mut s: Vec<f32> = (0..n).map(|_| tr.render()).collect();
+        for p in [60, 64, 67] {
+            tr.note_off(p);
+        }
+        s.extend((0..n).map(|_| tr.render()));
+        s
+    }
+
+    #[test]
+    fn presets_sound_as_before() {
+        let mut got = vec![];
+        for t in [Chords, Lead, Bass] {
+            for (idx, preset) in presets_for(t).iter().enumerate() {
+                let f = crate::audio::test_util::fingerprint(&pinned_render(t, idx));
+                println!("        (\"{}\", [{:?}, {:?}, {:?}]),", preset.name, f[0], f[1], f[2]);
+                got.push((preset.name, f));
+            }
+        }
+        assert_eq!(got.len(), EXPECTED.len(), "paste the printed lines into EXPECTED");
+        for ((name, f), (exp_name, exp)) in got.iter().zip(EXPECTED) {
+            assert_eq!(name, exp_name);
+            for (a, b) in f.iter().zip(exp) {
+                assert!((a - b).abs() <= 1e-6 * b.abs().max(1.0), "{name}: {f:?} vs {exp:?}");
+            }
+        }
+    }
 }
