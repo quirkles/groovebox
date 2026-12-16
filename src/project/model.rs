@@ -199,6 +199,13 @@ pub struct TrackParams {
     pub chorus: f32,
     /// Where the track sits: −1 left, 0 centre, 1 right.
     pub pan: f32,
+    /// The sound's own three knobs (Shape, then Detune and Width or Ratio and Feedback); 0.5 is
+    /// the sound as it was made.
+    pub engine: [f32; 3],
+    /// How far each note pushes Shape (−1..=1), following the envelope.
+    pub env_shape: f32,
+    /// How far the LFO moves Shape.
+    pub lfo_shape: f32,
 }
 
 impl TrackParams {
@@ -238,6 +245,9 @@ impl Default for TrackParams {
             insert_mix: 1.0,
             chorus: 0.0,
             pan: 0.0,
+            engine: [0.5; 3],
+            env_shape: 0.0,
+            lfo_shape: 0.0,
         }
     }
 }

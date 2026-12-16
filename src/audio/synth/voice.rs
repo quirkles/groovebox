@@ -23,6 +23,12 @@ pub(super) struct VoiceMod {
     /// This sample's LFO movement of the cutoff (octaves) and pitch (semitones).
     pub lfo_filter_oct: f32,
     pub lfo_pitch_semi: f32,
+    /// Shape (0..=1) as the Shape knob has put it, and as the sound made it.
+    pub shape: f32,
+    pub shape_base: f32,
+    /// At the envelope's peak: added to Shape. This sample's LFO movement of Shape.
+    pub env_shape: f32,
+    pub lfo_shape: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -129,7 +135,10 @@ impl SynthVoice {
             self.drop *= (-4.0 / (p.pitch_drop.time.max(0.001) * sample_rate)).exp();
         }
         let freq = (self.freq * (bend / 12.0).exp2()).min(0.45 * sample_rate);
-        let (raw_l, raw_r) = match p.engine {
+        let shape = m.shape + m.env_shape * amp + m.lfo_shape;
+        // Untouched, the sound plays exactly as it was made.
+        let engine = if shape == m.shape_base { p.engine } else { p.engine.with_shape(shape.clamp(0.0, 1.0)) };
+        let (raw_l, raw_r) = match engine {
             Engine::Fm(fm) => {
                 self.fm_brightness *= (-1.0 / (fm.decay.max(0.01) * sample_rate)).exp();
                 let brightness = 0.2 + 0.8 * self.fm_brightness;

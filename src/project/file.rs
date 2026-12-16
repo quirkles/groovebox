@@ -91,6 +91,7 @@ fn sanitize_params(p: &mut TrackParams) {
         (&mut p.lfo_pitch, d.lfo_pitch),
         (&mut p.lfo_filter, d.lfo_filter),
         (&mut p.lfo_volume, d.lfo_volume),
+        (&mut p.lfo_shape, d.lfo_shape),
         (&mut p.insert_mix, d.insert_mix),
         (&mut p.chorus, d.chorus),
     ] {
@@ -99,6 +100,10 @@ fn sanitize_params(p: &mut TrackParams) {
     p.env_filter = clamp(p.env_filter, -1.0, 1.0, d.env_filter);
     p.env_pitch = clamp(p.env_pitch, -1.0, 1.0, d.env_pitch);
     p.pan = clamp(p.pan, -1.0, 1.0, d.pan);
+    p.env_shape = clamp(p.env_shape, -1.0, 1.0, d.env_shape);
+    for (k, default) in p.engine.iter_mut().zip(d.engine) {
+        *k = clamp(*k, 0.0, 1.0, default);
+    }
     for (knobs, defaults) in p.insert_knobs.iter_mut().zip(d.insert_knobs) {
         for (k, default) in knobs.iter_mut().zip(defaults) {
             *k = clamp(*k, 0.0, 1.0, default);
@@ -163,6 +168,9 @@ mod tests {
         v["tracks"][0]["preset"] = 42.into();
         v["tracks"][0].as_object_mut().unwrap().remove("sound");
         v["tracks"][3]["preset"] = 9.into();
+        v["tracks"][1]["params"]["engine"] = serde_json::json!([-2.0, 0.3, 7.0]);
+        v["tracks"][1]["params"]["env_shape"] = 5.0.into();
+        v["tracks"][1]["params"]["lfo_shape"] = (-1.0).into();
         v["tracks"][3]["pattern"]["notes"] = serde_json::json!([
             {"start": 0, "len": 24, "pitch": 12, "velocity": 0.8},
             {"start": 5000, "len": 24, "pitch": 0, "velocity": 0.8},
@@ -171,6 +179,8 @@ mod tests {
         std::fs::write(&path, v.to_string()).unwrap();
         let p = load(&path).unwrap();
         assert_eq!((p.tempo_bpm, p.tracks[0].sound.as_str(), p.tracks[3].preset), (200.0, "Warm Pad", 0));
+        let lead = p.track(TrackId::Lead).params;
+        assert_eq!((lead.engine, lead.env_shape, lead.lfo_shape), ([0.0, 0.3, 1.0], 1.0, 0.0));
         assert_eq!(
             p.track(TrackId::Drums).pattern.notes(),
             &[Note { start: 24, len: 24, pitch: 1, velocity: 1.0 }]
@@ -216,6 +226,7 @@ mod tests {
             (InsertType::Off, 1.0, LfoSync::Off, LfoTrigger::Free, LfoWave::Sine)
         );
         assert_eq!(p.insert_knobs[InsertType::Crush.index()], [0.6, 0.4, 1.0]);
+        assert_eq!((p.engine, p.env_shape, p.lfo_shape, p.pan), ([0.5; 3], 0.0, 0.0, 0.0));
     }
 
     #[test]
@@ -324,5 +335,17 @@ mod tests {
         let (_dir, path) = temp();
         save(&p, &path).unwrap();
         assert_eq!(load(&path).unwrap().track(TrackId::Lead).sound, "Warm Pad");
+    }
+
+    #[test]
+    fn old_files_have_centred_engine_knobs_and_no_shape_modulation() {
+        let mut v = serde_json::to_value(Project::default()).unwrap();
+        for key in ["engine", "env_shape", "lfo_shape"] {
+            v["tracks"][1]["params"].as_object_mut().unwrap().remove(key);
+        }
+        let (_dir, path) = temp();
+        std::fs::write(&path, v.to_string()).unwrap();
+        let p = load(&path).unwrap().tracks[1].params;
+        assert_eq!((p.engine, p.env_shape, p.lfo_shape), ([0.5; 3], 0.0, 0.0));
     }
 }

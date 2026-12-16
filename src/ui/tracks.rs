@@ -5,9 +5,9 @@ use std::sync::LazyLock;
 use eframe::egui::{self, ComboBox, RichText};
 
 use super::knob::knob;
-use super::pages::{INSERT_MIX, KnobSpec, LFO_RATE, Page, insert_labels, knob_rows, pages_for};
+use super::pages::{INSERT_MIX, KnobSpec, LFO_RATE, Page, engine_labels, insert_labels, knob_rows, pages_for};
 use crate::audio::drums::kits;
-use crate::audio::synth::{index_of, library, library_by_kind};
+use crate::audio::synth::{EngineKind, index_of, library, library_by_kind};
 use crate::project::{InsertType, LfoSync, LfoTrigger, LfoWave, Project, TrackId, TrackParams};
 use crate::session::Session;
 
@@ -49,6 +49,7 @@ pub fn track_panel(ui: &mut egui::Ui, session: &mut Session) {
         ui.add_space(4.0);
     }
     let defaults = DEFAULTS.track(track).params;
+    let engine = track.is_synth().then(|| library()[index_of(track, &session.project.track(track).sound)].engine_kind());
     let params = &mut session.project.track_mut(track).params;
     match page {
         Page::Lfo => lfo_controls(ui, params, defaults),
@@ -57,6 +58,9 @@ pub fn track_panel(ui: &mut egui::Ui, session: &mut Session) {
     }
     for row in knob_rows(page, track) {
         knob_row(ui, params, defaults, row);
+    }
+    if let (Page::Sound, Some(kind)) = (page, engine) {
+        engine_row(ui, params, kind);
     }
     ui.add_space(6.0);
 
@@ -100,6 +104,16 @@ fn knob_row(ui: &mut egui::Ui, params: &mut TrackParams, defaults: TrackParams, 
         ui.spacing_mut().item_spacing.x = ROW_GAP;
         for spec in row {
             spec_knob(ui, params, defaults, spec);
+        }
+    });
+}
+
+/// A synth sound's own three knobs, named for its engine. Centred is the sound as it was made.
+fn engine_row(ui: &mut egui::Ui, params: &mut TrackParams, kind: EngineKind) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = ROW_GAP;
+        for (i, (label, hint)) in engine_labels(kind).into_iter().enumerate() {
+            knob(ui, &mut params.engine[i], 0.0, 1.0, 0.5, label).on_hover_text(hint);
         }
     });
 }

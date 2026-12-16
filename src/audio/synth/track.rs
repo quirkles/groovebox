@@ -25,6 +25,11 @@ pub struct SynthTrack {
     stack: [u8; STACK],
     stack_len: usize,
     preset: SynthPreset,
+    /// `preset` with the Detune/Width or Ratio/Feedback knobs applied: what the voices play.
+    voiced: SynthPreset,
+    /// Shape (0..=1) as the sound made it, and as the Shape knob has moved it.
+    shape_base: f32,
+    shape: f32,
     amp_env: AdsrParams,
     knobs: TrackParams,
     cutoff: Smoothed,
@@ -53,6 +58,9 @@ impl SynthTrack {
             stack: [0; STACK],
             stack_len: 0,
             preset,
+            voiced: preset,
+            shape_base: 0.0,
+            shape: 0.0,
             amp_env: preset.amp_env,
             knobs: TrackParams::default(),
             cutoff: Smoothed::new(preset.cutoff_hz, SMOOTH_S, sample_rate),
@@ -115,6 +123,9 @@ impl SynthTrack {
         };
         let cutoff = p.cutoff_hz * octaves(k.cutoff, 3.0);
         let q = centred(k.resonance, FLAT_Q.min(p.resonance), p.resonance, MAX_Q.max(p.resonance));
+        self.voiced = p.with_engine_knobs(k.engine);
+        self.shape_base = p.engine.shape();
+        self.shape = centred(k.engine[0], 0.0, self.shape_base, 1.0);
         self.lfo_hz = lfo_hz(k.lfo_sync, k.lfo_rate, self.bpm);
         if self.active_voices() == 0 {
             // Nothing is sounding, so there's nothing to click: go straight there.
@@ -210,8 +221,12 @@ impl SynthTrack {
             env_pitch_semi: 12.0 * k.env_pitch,
             lfo_filter_oct: 3.0 * k.lfo_filter * lfo,
             lfo_pitch_semi: 2.0 * k.lfo_pitch * lfo,
+            shape: self.shape,
+            shape_base: self.shape_base,
+            env_shape: 0.5 * k.env_shape,
+            lfo_shape: 0.5 * k.lfo_shape * lfo,
         };
-        let (preset, sr) = (&self.preset, self.sample_rate);
+        let (preset, sr) = (&self.voiced, self.sample_rate);
         let (mut l, mut r) = (0.0, 0.0);
         for v in &mut self.voices {
             let (vl, vr) = v.render(preset, &m, sr);
@@ -979,5 +994,70 @@ mod tests {
         assert!(differ(&l, &r) > 0.05 * rms(&l));
         let (l, r) = held_stereo(fm(BASE_FM), &[60], 0.5);
         assert_eq!(l, r);
+    }
+
+    /// One note (48 for bass sounds, 60 otherwise) of library sound `sound` on a Chords track
+    /// with `params`; left and right interleaved.
+    fn held_with(sound: usize, params: TrackParams, secs: f32) -> Vec<f32> {
+        let mut tr = SynthTrack::new(Chords, SR);
+        tr.set_preset(sound);
+        tr.set_params(&params);
+        tr.note_on(if library()[sound].kind == Kind::Bass { 48 } else { 60 }, 0.8);
+        render_stereo(&mut tr, secs).into_iter().flat_map(|(l, r)| [l, r]).collect()
+    }
+
+    #[test]
+    fn every_engine_knob_changes_every_sound() {
+        for (idx, sound) in library().iter().enumerate() {
+            for knob in 0..3 {
+                let at = |v| {
+                    let mut p = TrackParams::default();
+                    p.engine[knob] = v;
+                    held_with(idx, p, 0.5)
+                };
+                let (low, high) = (at(0.1), at(0.9));
+                assert!(differ(&low, &high) > 0.02 * rms(&low).max(rms(&high)), "{} knob {knob}", sound.name);
+            }
+        }
+    }
+
+    #[test]
+    fn lfo_to_shape_sweeps_the_pulse_width() {
+        let pulse = analog(Analog { osc1: Wave::Pulse, osc_mix: 0.0, ..BASE_ANALOG });
+        let mut tr = SynthTrack::new(Lead, SR);
+        tr.set_sound(SynthPreset { cutoff_hz: 18_000.0, ..pulse });
+        // Rate 0.3 is about half a cycle a second: a slow sweep across the windows below.
+        tr.set_params(&TrackParams { lfo_shape: 1.0, lfo_rate: 0.3, ..TrackParams::default() });
+        tr.note_on(45, 1.0);
+        let s = render(&mut tr, 1.0);
+        let duty = |a: f32| {
+            let w = &s[(a * SR) as usize..((a + 0.05) * SR) as usize];
+            w.iter().filter(|x| **x > 0.0).count() as f32 / w.len() as f32
+        };
+        let (lo, hi) =
+            [0.1, 0.2, 0.3, 0.4, 0.5, 0.6].iter().map(|a| duty(*a)).fold((1.0f32, 0.0f32), |(l, h), d| (l.min(d), h.max(d)));
+        assert!(hi - lo > 0.1, "duty {lo}..{hi}");
+    }
+
+    #[test]
+    fn env_to_shape_moves_with_each_note() {
+        let e_piano = index_of(Chords, "E-Piano");
+        let up = held_with(e_piano, TrackParams { env_shape: 1.0, ..TrackParams::default() }, 0.2);
+        let down = held_with(e_piano, TrackParams { env_shape: -1.0, ..TrackParams::default() }, 0.2);
+        assert!(brightness(&up) > brightness(&down));
+    }
+
+    #[test]
+    fn extreme_knobs_and_full_modulation_stay_finite_and_audible() {
+        for (idx, sound) in library().iter().enumerate() {
+            for v in [0.0, 1.0] {
+                for env_shape in [-1.0, 1.0] {
+                    let p = TrackParams { engine: [v; 3], env_shape, lfo_shape: 1.0, lfo_rate: 1.0, ..TrackParams::default() };
+                    let s = held_with(idx, p, 0.5);
+                    assert!(s.iter().all(|x| x.is_finite() && x.abs() <= 1.5), "{} {v} {env_shape}", sound.name);
+                    assert!(rms(&s) > 1e-3, "{} {v} {env_shape}", sound.name);
+                }
+            }
+        }
     }
 }

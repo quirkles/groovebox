@@ -1,5 +1,6 @@
 //! The track panel's pages (Sound, Env, LFO, Insert, Sends) and the knobs on each, as tables.
 
+use crate::audio::synth::EngineKind;
 use crate::project::{InsertType, TrackId, TrackParams};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,6 +97,7 @@ const ENV: &[&[KnobSpec]] = &[
         bipolar("Env → Pitch", "Each note bends the pitch up (right) or down (left), then settles.", |p| {
             &mut p.env_pitch
         }),
+        bipolar("Env → Shape", "Each note pushes the sound's Shape one way, then it settles.", |p| &mut p.env_shape),
     ],
 ];
 
@@ -103,6 +105,7 @@ const LFO: &[&[KnobSpec]] = &[&[
     unit("→ Pitch", "Vibrato: the LFO wobbles the pitch.", |p| &mut p.lfo_pitch),
     unit("→ Filter", "The LFO sweeps the filter up and down: wah and wobble.", |p| &mut p.lfo_filter),
     unit("→ Volume", "Tremolo: the LFO pulses the volume.", |p| &mut p.lfo_volume),
+    unit("→ Shape", "The LFO moves the sound's Shape: pulse-width wobble, brightness sweeps.", |p| &mut p.lfo_shape),
 ]];
 
 const SENDS: &[&[KnobSpec]] = &[&[
@@ -130,6 +133,22 @@ pub fn knob_rows(page: Page, track: TrackId) -> &'static [&'static [KnobSpec]] {
         Page::Lfo => LFO,
         Page::Insert => &[],
         Page::Sends => SENDS,
+    }
+}
+
+/// Labels and hints for a sound's three engine knobs, which depend on its engine.
+pub fn engine_labels(kind: EngineKind) -> [(&'static str, &'static str); 3] {
+    match kind {
+        EngineKind::Analog => [
+            ("Shape", "The tone's shape: pulse width on pulse sounds, otherwise the blend of the two oscillators."),
+            ("Detune", "How far apart the oscillators are tuned. Right: thicker and more chorused."),
+            ("Width", "How far the sound spreads across left and right."),
+        ],
+        EngineKind::Fm => [
+            ("Shape", "How hard the FM operators push each other. Right: brighter and more biting."),
+            ("Ratio", "Left: mellow. Right: bell-like and metallic."),
+            ("Feedback", "Adds grit and buzz to the tone."),
+        ],
     }
 }
 
@@ -215,7 +234,7 @@ mod tests {
 
     #[test]
     fn defaults_sit_inside_knob_ranges() {
-        let bipolar = ["Filter", "Env → Filter", "Env → Pitch", "Pan"];
+        let bipolar = ["Filter", "Env → Filter", "Env → Pitch", "Env → Shape", "Pan"];
         let project = Project::default();
         for spec in all_specs() {
             let expected = if bipolar.contains(&spec.label) { (-1.0, 1.0) } else { (0.0, 1.0) };
@@ -240,5 +259,22 @@ mod tests {
     fn sends_page_starts_with_pan() {
         let first = &knob_rows(Page::Sends, TrackId::Lead)[0][0];
         assert_eq!((first.label, first.min, first.max), ("Pan", -1.0, 1.0));
+    }
+
+    #[test]
+    fn engine_labels_follow_the_engine() {
+        let names = |k| engine_labels(k).map(|(l, _)| l);
+        assert_eq!(names(EngineKind::Analog), ["Shape", "Detune", "Width"]);
+        assert_eq!(names(EngineKind::Fm), ["Shape", "Ratio", "Feedback"]);
+        assert!(engine_labels(EngineKind::Analog).iter().chain(&engine_labels(EngineKind::Fm)).all(|(_, h)| !h.is_empty()));
+    }
+
+    #[test]
+    fn env_and_lfo_pages_can_move_shape() {
+        let labels = |page| {
+            knob_rows(page, TrackId::Lead).iter().map(|r| r.iter().map(|k| k.label).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        assert_eq!(labels(Page::Env)[1], ["Env → Filter", "Env → Pitch", "Env → Shape"]);
+        assert_eq!(labels(Page::Lfo)[0], ["→ Pitch", "→ Filter", "→ Volume", "→ Shape"]);
     }
 }

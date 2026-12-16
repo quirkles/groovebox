@@ -3,6 +3,7 @@
 use crate::audio::dsp::env::AdsrParams;
 use crate::audio::dsp::filter::FilterType;
 use crate::audio::dsp::osc::Wave;
+use crate::audio::params::centred;
 use crate::project::{DEFAULT_SOUNDS, TrackId};
 
 /// Four-operator FM: sine operators pushing each other's phase around, wired by one of the
@@ -95,6 +96,84 @@ pub enum Engine {
     Fm(Fm),
 }
 
+/// Which engine a sound uses, for labelling its knobs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineKind {
+    Analog,
+    Fm,
+}
+
+/// The FM amount at the top of the Shape knob's range.
+const FM_AMOUNT_TOP: f32 = 10.0;
+/// The narrowest and widest pulse the Shape knob reaches.
+const PULSE_NARROW: f32 = 0.05;
+const PULSE_WIDE: f32 = 0.95;
+/// How far Detune can push osc 2 past a 1-copy sound's own detune, in cents.
+const DETUNE_REACH: f32 = 40.0;
+
+impl SynthPreset {
+    pub fn engine_kind(&self) -> EngineKind {
+        match self.engine {
+            Engine::Analog(_) => EngineKind::Analog,
+            Engine::Fm(_) => EngineKind::Fm,
+        }
+    }
+
+    /// The sound with its second and third engine knobs applied: Detune and Width, or Ratio and
+    /// Feedback. Shape is applied note by note, since the envelope and LFO move it too. Knobs at
+    /// 0.5 leave the sound exactly as it was made.
+    pub fn with_engine_knobs(&self, [_, b, c]: [f32; 3]) -> SynthPreset {
+        let engine = match self.engine {
+            Engine::Analog(a) if a.unison > 1 => Engine::Analog(Analog {
+                unison_detune_cents: centred(b, 0.0, a.unison_detune_cents, (2.0 * a.unison_detune_cents).max(50.0)),
+                width: centred(c, 0.0, a.width, 1.0),
+                ..a
+            }),
+            Engine::Analog(a) => Engine::Analog(Analog {
+                osc2_detune_cents: centred(b, 0.0, a.osc2_detune_cents, a.osc2_detune_cents + DETUNE_REACH),
+                width: centred(c, 0.0, a.width, 1.0),
+                ..a
+            }),
+            Engine::Fm(f) => {
+                // Below 1 the modulators drop toward mellow sub-ratios; above, they stretch to clangy ones.
+                let stretch = centred(b, 0.5, 1.0, 3.5);
+                Engine::Fm(Fm { ratios: f.ratios.map(|r| r * stretch), feedback: centred(c, 0.0, f.feedback, 1.0), ..f })
+            }
+        };
+        SynthPreset { engine, ..*self }
+    }
+}
+
+impl Engine {
+    /// The sound's Shape as 0..=1: pulse width on analog sounds with a pulse oscillator, else the
+    /// balance of osc 1 and osc 2; the FM amount on FM sounds.
+    pub fn shape(&self) -> f32 {
+        match self {
+            Engine::Analog(a) if a.has_pulse() => (a.pulse_width - PULSE_NARROW) / (PULSE_WIDE - PULSE_NARROW),
+            Engine::Analog(a) => a.osc_mix,
+            Engine::Fm(f) => f.amount / FM_AMOUNT_TOP,
+        }
+        .clamp(0.0, 1.0)
+    }
+
+    /// The engine with its Shape set to `shape` (0..=1), the inverse of `shape`.
+    pub fn with_shape(self, shape: f32) -> Engine {
+        match self {
+            Engine::Analog(a) if a.has_pulse() => {
+                Engine::Analog(Analog { pulse_width: PULSE_NARROW + (PULSE_WIDE - PULSE_NARROW) * shape, ..a })
+            }
+            Engine::Analog(a) => Engine::Analog(Analog { osc_mix: shape, ..a }),
+            Engine::Fm(f) => Engine::Fm(Fm { amount: FM_AMOUNT_TOP * shape, ..f }),
+        }
+    }
+}
+
+impl Analog {
+    fn has_pulse(&self) -> bool {
+        self.osc1 == Wave::Pulse || self.osc2 == Wave::Pulse
+    }
+}
+
 /// A note starts `semitones` above its pitch and falls to it over `time` seconds.
 #[derive(Clone, Copy, Debug)]
 pub struct PitchDrop {
@@ -178,6 +257,8 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Acid Bass",
         kind: Kind::Bass,
+        // A quiet, slightly detuned second saw gives the Shape, Detune and Width knobs something to move.
+        engine: Engine::Analog(Analog { osc2_detune_cents: 7.0, osc_mix: 0.15, ..BASE_ANALOG }),
         cutoff_hz: 300.0,
         resonance: 3.0,
         filter_env_hz: 2_500.0,
@@ -319,6 +400,7 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Acid Lead",
         kind: Kind::Lead,
+        engine: Engine::Analog(Analog { osc2_detune_cents: 7.0, osc_mix: 0.15, ..BASE_ANALOG }),
         cutoff_hz: 500.0,
         resonance: 3.5,
         filter_env_hz: 3_000.0,
