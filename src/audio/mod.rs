@@ -1,3 +1,5 @@
+pub mod drums;
 pub mod dsp;
+pub mod metronome;
 pub mod params;
 pub mod synth;

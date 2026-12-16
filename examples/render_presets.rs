@@ -1,9 +1,10 @@
-//! Renders every synth preset to target/renders/ so they can be judged by ear.
+//! Renders every synth preset and drum kit to target/renders/ so they can be judged by ear.
 //!
 //! Run with: cargo run --release --example render_presets
 
 use std::path::{Path, PathBuf};
 
+use groovebox::audio::drums::{DrumTrack, kits};
 use groovebox::audio::synth::{SynthTrack, presets_for};
 use groovebox::project::TrackId;
 
@@ -61,7 +62,45 @@ fn main() -> anyhow::Result<()> {
             println!("{}", dir.join(name).display());
         }
     }
+    for (idx, kit) in kits().iter().enumerate() {
+        let mut drums = DrumTrack::new(SR as f32);
+        drums.set_kit(idx);
+        let samples = play_beat(&mut drums);
+        let name = format!("drums-{}.wav", kebab(kit.name));
+        write_wav(&dir.join(&name), &samples)?;
+        println!("{}", dir.join(name).display());
+    }
     Ok(())
+}
+
+/// Two bars of 1/16 steps at 120 BPM, using all eight sounds: (drum, steps).
+const BEAT: [(u8, &[u32]); 8] = [
+    (0, &[0, 8, 16, 24, 27]),
+    (1, &[8, 24]),
+    (2, &[30]),
+    (3, &[0, 2, 4, 6, 8, 10, 12, 16, 18, 20, 22, 24, 26, 28]),
+    (4, &[14]),
+    (5, &[29]),
+    (6, &[28]),
+    (7, &[4, 20]),
+];
+
+fn play_beat(drums: &mut DrumTrack) -> Vec<f32> {
+    let step = SR as usize / 8;
+    let total = (SECONDS * SR as f32) as usize;
+    (0..total)
+        .map(|i| {
+            if i % step == 0 {
+                let n = (i / step) as u32;
+                for (drum, steps) in BEAT {
+                    if steps.contains(&n) {
+                        drums.trigger(drum, 0.8);
+                    }
+                }
+            }
+            drums.render()
+        })
+        .collect()
 }
 
 fn play_phrase(synth: &mut SynthTrack, phrase: Phrase) -> Vec<f32> {
