@@ -8,3 +8,5 @@ pub mod protocol;
 pub mod sequencer;
 pub mod sync;
 pub mod synth;
+#[cfg(test)]
+pub mod test_util;
