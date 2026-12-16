@@ -10,8 +10,10 @@ use crate::audio::protocol::{AudioCommand, AudioEvent};
 use crate::audio::sync::{diff_commands, full_sync};
 use crate::input::{Action, LiveInput, PlayCtx};
 use crate::project::edit::{cycle_drum_step, resize_loop};
-use crate::project::{History, LoopBars, NORMAL_VELOCITY, Project, TrackId};
+use crate::music::timing::TICKS_PER_STEP;
+use crate::project::{History, LoopBars, NORMAL_VELOCITY, Note, Project, TrackId};
 use crate::record::{RecordCtx, Recorder};
+use crate::ui::NoteEdit;
 
 /// Things only the window can do, such as opening a file dialog.
 #[derive(Debug, PartialEq)]
@@ -145,6 +147,40 @@ impl Session {
         self.recorder.reset_checkpoint();
     }
 
+    /// Add, Delete and BeginDrag take an undo checkpoint; Move and Resize don't,
+    /// so a whole drag is one undo step.
+    pub fn apply_note_edit(&mut self, track: TrackId, edit: NoteEdit) {
+        let loop_ticks = self.project.loop_ticks();
+        let state = self.project.note_state();
+        let pattern = &mut self.project.track_mut(track).pattern;
+        match edit {
+            NoteEdit::Add { start, pitch } if start < loop_ticks => {
+                self.history.checkpoint(&state);
+                let len = TICKS_PER_STEP.min(loop_ticks - start);
+                pattern.insert(Note { start, len, pitch, velocity: NORMAL_VELOCITY });
+            }
+            NoteEdit::Add { .. } => {}
+            NoteEdit::Delete { start, pitch } => {
+                if let Some(i) = pattern.find(start, pitch) {
+                    self.history.checkpoint(&state);
+                    pattern.remove_at(i);
+                }
+            }
+            NoteEdit::BeginDrag => self.history.checkpoint(&state),
+            NoteEdit::Move { from, to } => {
+                if let Some(i) = pattern.find(from.0, from.1) {
+                    pattern.move_note(i, to.0, to.1, loop_ticks);
+                }
+            }
+            NoteEdit::Resize { at, len } => {
+                if let Some(i) = pattern.find(at.0, at.1) {
+                    pattern.set_len(i, len, loop_ticks);
+                }
+            }
+        }
+        self.recorder.reset_checkpoint();
+    }
+
     /// Off → on → accent → off. Undoable.
     pub fn drum_cell_clicked(&mut self, step: u32, drum: u8) {
         self.history.checkpoint(&self.project.note_state());
@@ -205,7 +241,6 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::Note;
     use crate::record::RawPlay;
     use Key::*;
     use TrackId::{Bass, Chords, Drums};
@@ -491,5 +526,54 @@ mod tests {
         assert_eq!(s.project.track(Drums).pattern.notes(), [Note { start: 24, len: 24, pitch: 0, velocity: 0.8 }]);
         s.undo();
         assert!(s.project.track(Drums).pattern.notes().is_empty());
+    }
+
+    fn chord_keys(s: &Session) -> Vec<(u32, u8)> {
+        chords(s).iter().map(|n| (n.start, n.pitch)).collect()
+    }
+
+    #[test]
+    fn a_drag_is_one_undo_step() {
+        let mut s = session();
+        s.project.track_mut(Chords).pattern.insert(Note { start: 0, len: 24, pitch: 60, velocity: 0.8 });
+        let u = s.history.undo_len();
+        s.apply_note_edit(Chords, NoteEdit::BeginDrag);
+        s.apply_note_edit(Chords, NoteEdit::Move { from: (0, 60), to: (24, 60) });
+        s.apply_note_edit(Chords, NoteEdit::Move { from: (24, 60), to: (48, 62) });
+        assert_eq!(chord_keys(&s), [(48, 62)]);
+        assert_eq!(s.history.undo_len(), u + 1);
+        s.undo();
+        assert_eq!(chord_keys(&s), [(0, 60)]);
+    }
+
+    #[test]
+    fn add_and_delete_are_undoable() {
+        let mut s = session();
+        s.apply_note_edit(Chords, NoteEdit::Add { start: 24, pitch: 64 });
+        assert_eq!(chords(&s), [Note { start: 24, len: 24, pitch: 64, velocity: 0.8 }]);
+        s.apply_note_edit(Chords, NoteEdit::Delete { start: 24, pitch: 64 });
+        assert!(chords(&s).is_empty());
+        s.undo();
+        assert_eq!(chords(&s).len(), 1);
+        s.undo();
+        assert!(chords(&s).is_empty());
+    }
+
+    #[test]
+    fn resize_clamps_to_loop() {
+        let mut s = session();
+        s.project.track_mut(Chords).pattern.insert(Note { start: 720, len: 24, pitch: 60, velocity: 0.8 });
+        s.apply_note_edit(Chords, NoteEdit::BeginDrag);
+        s.apply_note_edit(Chords, NoteEdit::Resize { at: (720, 60), len: 999 });
+        assert_eq!(chords(&s)[0].len, 48);
+    }
+
+    #[test]
+    fn edits_to_missing_notes_do_nothing() {
+        let mut s = session();
+        s.apply_note_edit(Chords, NoteEdit::Delete { start: 0, pitch: 60 });
+        s.apply_note_edit(Chords, NoteEdit::Move { from: (0, 60), to: (24, 60) });
+        assert!(chords(&s).is_empty());
+        assert_eq!(s.history.undo_len(), 0);
     }
 }

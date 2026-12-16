@@ -2,9 +2,10 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, Event, RichText};
+use eframe::egui::{self, Event};
 
 use super::drum_grid::drum_grid;
+use super::note_grid::note_grid;
 use super::snapshot::Snapshot;
 use super::tracks::track_panel;
 use super::transport::transport_bar;
@@ -88,7 +89,14 @@ impl eframe::App for GrooveboxApp {
                     session.drum_cell_clicked(step, drum);
                 }
             } else {
-                ui.label(RichText::new("The note grid goes here.").weak());
+                let track = session.selected;
+                let (root, scale) = (session.project.root, session.project.scale);
+                let octave = session.live.octave(track);
+                let pattern = &session.project.track(track).pattern;
+                let edits = note_grid(ui, pattern, loop_ticks, root, scale, octave, grid_playhead);
+                for edit in edits {
+                    session.apply_note_edit(track, edit);
+                }
             }
         });
 
