@@ -9,7 +9,8 @@ use eframe::egui::{Key, Modifiers};
 use crate::audio::protocol::{AudioCommand, AudioEvent};
 use crate::audio::sync::{diff_commands, full_sync};
 use crate::input::{Action, LiveInput, PlayCtx};
-use crate::project::{History, NORMAL_VELOCITY, Project, TrackId};
+use crate::project::edit::resize_loop;
+use crate::project::{History, LoopBars, NORMAL_VELOCITY, Project, TrackId};
 use crate::record::{RecordCtx, Recorder};
 
 /// Things only the window can do, such as opening a file dialog.
@@ -141,6 +142,18 @@ impl Session {
     pub fn clear_track(&mut self, track: TrackId) {
         self.history.checkpoint(&self.project.note_state());
         self.project.track_mut(track).pattern.clear();
+        self.recorder.reset_checkpoint();
+    }
+
+    /// Longer loops repeat what's there; shorter ones drop what falls off the end. Undoable.
+    pub fn set_loop_bars(&mut self, bars: LoopBars) {
+        if bars == self.project.loop_bars {
+            return;
+        }
+        let mut state = self.project.note_state();
+        self.history.checkpoint(&state);
+        resize_loop(&mut state, bars);
+        self.project.restore(state);
         self.recorder.reset_checkpoint();
     }
 
@@ -428,5 +441,38 @@ mod tests {
         let (out, _) = press(&mut s, Enter, NONE, Instant::now());
         assert_eq!(out, [AudioCommand::SetRecording(true)]);
         assert!(s.recording);
+    }
+
+    fn kicks(s: &Session) -> usize {
+        s.project.track(Drums).pattern.notes().iter().filter(|n| n.pitch == 0).count()
+    }
+
+    #[test]
+    fn loop_change_is_undoable() {
+        let mut s = session();
+        s.set_loop_bars(LoopBars::Four);
+        assert_eq!(kicks(&s), 16);
+        assert_eq!(s.project.loop_bars, LoopBars::Four);
+        s.undo();
+        assert_eq!((kicks(&s), s.project.loop_bars), (8, LoopBars::Two));
+    }
+
+    #[test]
+    fn same_loop_length_adds_no_undo_step() {
+        let mut s = session();
+        s.set_loop_bars(LoopBars::Two);
+        assert_eq!(s.history.undo_len(), 0);
+    }
+
+    #[test]
+    fn scale_change_keeps_recorded_notes() {
+        let mut s = session();
+        s.project.track_mut(Chords).pattern.insert(Note { start: 0, len: 24, pitch: 61, velocity: 0.8 });
+        s.startup(&mut vec![]);
+        s.project.scale = crate::music::scale::Scale::Major;
+        let mut out = vec![];
+        s.sync(&mut out);
+        assert!(out.iter().all(|c| !matches!(c, AudioCommand::SetPattern { .. })));
+        assert_eq!(chords(&s)[0].pitch, 61);
     }
 }
