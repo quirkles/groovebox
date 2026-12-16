@@ -1,6 +1,7 @@
 pub mod edit;
 pub mod file;
 pub mod history;
+pub mod selection;
 pub mod model;
 pub mod sound;
 
