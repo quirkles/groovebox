@@ -245,9 +245,9 @@ fn oldest(voices: &[SynthVoice], pred: impl Fn(&SynthVoice) -> bool) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::presets::{Analog, BASE, BASE_ANALOG, Engine, Fm, Kind, PitchDrop, env};
+    use super::super::presets::{Analog, BASE, BASE_ANALOG, BASE_FM, Engine, Fm, Kind, PitchDrop, env};
     use crate::audio::dsp::osc::Wave;
-    use crate::audio::test_util::{brightness, zero_crossings};
+    use crate::audio::test_util::{brightness, fingerprint, zero_crossings};
     use crate::project::{LfoSync, LfoTrigger, LfoWave, TrackParams};
     use TrackId::{Bass, Chords, Lead};
 
@@ -418,7 +418,15 @@ mod tests {
         SynthPreset {
             name: "E-Piano",
             kind: Kind::Keys,
-            engine: Engine::Fm(Fm { ratio: 1.0, index: 1.8, index_decay: 0.5 }),
+            engine: Engine::Fm(Fm {
+                algorithm: 1,
+                ratios: [1.0, 1.0, 1.0],
+                levels: [1.0, 0.0, 0.0],
+                amount: 1.8,
+                decay: 0.5,
+                feedback: 0.0,
+                stereo_detune_cents: 0.0,
+            }),
             cutoff_hz: 8_000.0,
             amp_env: env(0.002, 1.5, 0.15, 0.4),
             gain: 0.22,
@@ -587,7 +595,15 @@ mod tests {
         SynthPreset {
             name: "FM Bass",
             kind: Kind::Bass,
-            engine: Engine::Fm(Fm { ratio: 1.0, index: 3.0, index_decay: 0.25 }),
+            engine: Engine::Fm(Fm {
+                algorithm: 1,
+                ratios: [1.0, 1.0, 1.0],
+                levels: [1.0, 0.0, 0.0],
+                amount: 3.0,
+                decay: 0.25,
+                feedback: 0.0,
+                stereo_detune_cents: 0.0,
+            }),
             cutoff_hz: 3_000.0,
             amp_env: env(0.002, 0.4, 0.5, 0.1),
             gain: 0.45,
@@ -922,5 +938,46 @@ mod tests {
         let fresh_peak = side_peak(&render_stereo(&mut fresh, 0.5));
         assert!(after.iter().all(|(l, r)| l.is_finite() && r.is_finite()));
         assert!(side_peak(&after) <= 1.25 * fresh_peak, "{} vs {fresh_peak}", side_peak(&after));
+    }
+
+    fn fm(f: Fm) -> SynthPreset {
+        SynthPreset { engine: Engine::Fm(f), cutoff_hz: 12_000.0, ..BASE }
+    }
+
+    const LOUD_FM: Fm = Fm { ratios: [2.0, 3.0, 0.5], levels: [1.0, 1.0, 1.0], amount: 5.0, feedback: 1.0, ..BASE_FM };
+
+    #[test]
+    fn every_algorithm_stays_finite_and_bounded() {
+        for algorithm in 1..=8 {
+            let (l, r) = held_stereo(fm(Fm { algorithm, ..LOUD_FM }), &[48, 55, 60, 64], 1.0);
+            assert!(l.iter().chain(&r).all(|x| x.is_finite() && x.abs() <= 1.5), "algorithm {algorithm}");
+            assert!(rms(&l) > 0.01, "algorithm {algorithm}");
+        }
+    }
+
+    #[test]
+    fn the_algorithms_sound_different() {
+        let prints: Vec<[f64; 3]> =
+            (1..=8).map(|algorithm| fingerprint(&held_mid(fm(Fm { algorithm, ..LOUD_FM }), &[60], 0.3))).collect();
+        for i in 0..8 {
+            for j in i + 1..8 {
+                assert!(prints[i] != prints[j], "{} and {}", i + 1, j + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn feedback_makes_a_brighter_sound() {
+        let plain = held_mid(fm(BASE_FM), &[60], 0.3);
+        let fed = held_mid(fm(Fm { feedback: 0.8, ..BASE_FM }), &[60], 0.3);
+        assert!(brightness(&fed) > brightness(&plain));
+    }
+
+    #[test]
+    fn stereo_detune_spreads_an_fm_sound() {
+        let (l, r) = held_stereo(fm(Fm { stereo_detune_cents: 12.0, ..BASE_FM }), &[60], 0.5);
+        assert!(differ(&l, &r) > 0.05 * rms(&l));
+        let (l, r) = held_stereo(fm(BASE_FM), &[60], 0.5);
+        assert_eq!(l, r);
     }
 }

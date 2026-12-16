@@ -5,16 +5,36 @@ use crate::audio::dsp::filter::FilterType;
 use crate::audio::dsp::osc::Wave;
 use crate::project::{DEFAULT_SOUNDS, TrackId};
 
-/// Two-operator FM: a sine carrier whose phase is pushed around by a sine modulator.
+/// Four-operator FM: sine operators pushing each other's phase around, wired by one of the
+/// classic algorithms.
 #[derive(Clone, Copy, Debug)]
 pub struct Fm {
-    /// Modulator frequency as a multiple of the note's.
-    pub ratio: f32,
-    /// How hard the modulator pushes at note start.
-    pub index: f32,
+    /// 1..=8: the classic 4-operator set. Operator 1 is always a carrier at the note's pitch.
+    pub algorithm: u8,
+    /// Operators 2, 3 and 4, as multiples of the note's frequency.
+    pub ratios: [f32; 3],
+    /// Operators 2, 3 and 4: how hard each one modulates, or how loud it is when it's a carrier.
+    pub levels: [f32; 3],
+    /// How hard the modulators push at note start.
+    pub amount: f32,
     /// Seconds for the brightness to settle.
-    pub index_decay: f32,
+    pub decay: f32,
+    /// 0..=1: operator 1 modulating itself, which is heard in every algorithm.
+    pub feedback: f32,
+    /// 0: one copy, centred. Above 0: two copies, one each side, this many cents apart.
+    pub stereo_detune_cents: f32,
 }
+
+/// What every FM sound starts from: a two-operator stack (2 into 1), no feedback, centred.
+pub(crate) const BASE_FM: Fm = Fm {
+    algorithm: 1,
+    ratios: [1.0, 1.0, 1.0],
+    levels: [1.0, 0.0, 0.0],
+    amount: 1.0,
+    decay: 0.5,
+    feedback: 0.0,
+    stereo_detune_cents: 0.0,
+};
 
 /// What a sound is for; the sound picker groups sounds by kind, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -187,7 +207,7 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "FM Bass",
         kind: Kind::Bass,
-        engine: Engine::Fm(Fm { ratio: 1.0, index: 3.0, index_decay: 0.25 }),
+        engine: Engine::Fm(Fm { amount: 3.0, decay: 0.25, ..BASE_FM }),
         cutoff_hz: 3_000.0,
         amp_env: env(0.002, 0.4, 0.5, 0.1),
         gain: 0.45,
@@ -196,7 +216,7 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "E-Piano",
         kind: Kind::Keys,
-        engine: Engine::Fm(Fm { ratio: 1.0, index: 1.8, index_decay: 0.5 }),
+        engine: Engine::Fm(Fm { amount: 1.8, decay: 0.5, ..BASE_FM }),
         cutoff_hz: 8_000.0,
         amp_env: env(0.002, 1.5, 0.15, 0.4),
         gain: 0.22,

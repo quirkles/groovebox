@@ -1,8 +1,7 @@
 //! One synth voice: oscillators (or FM), filter with its own envelope, amp envelope, glide.
 
-use std::f32::consts::TAU;
-
 use super::analog::UnisonBank;
+use super::fm::Operators;
 use super::presets::{Engine, SynthPreset};
 use crate::audio::dsp::drive::drive;
 use crate::audio::dsp::env::{Adsr, AdsrParams};
@@ -31,8 +30,8 @@ pub(super) struct SynthVoice {
     bank: UnisonBank,
     sub: Osc,
     noise: Noise,
-    carrier_phase: f32,
-    modulator_phase: f32,
+    /// Left (or centre) and right FM operator sets.
+    fm: [Operators; 2],
     fm_brightness: f32,
     /// Left and right.
     filter: [VoiceFilter; 2],
@@ -57,8 +56,7 @@ impl SynthVoice {
             bank: UnisonBank::default(),
             sub: Osc::default(),
             noise: Noise::new(seed),
-            carrier_phase: 0.0,
-            modulator_phase: 0.0,
+            fm: [Operators::default(); 2],
             fm_brightness: 0.0,
             filter: [VoiceFilter::default(); 2],
             amp: Adsr::default(),
@@ -133,13 +131,18 @@ impl SynthVoice {
         let freq = (self.freq * (bend / 12.0).exp2()).min(0.45 * sample_rate);
         let (raw_l, raw_r) = match p.engine {
             Engine::Fm(fm) => {
-                self.fm_brightness *= (-1.0 / (fm.index_decay.max(0.01) * sample_rate)).exp();
-                let index = fm.index * (0.2 + 0.8 * self.fm_brightness);
-                let modulator = (TAU * self.modulator_phase).sin();
-                let out = (TAU * self.carrier_phase + index * modulator).sin();
-                self.carrier_phase = (self.carrier_phase + freq / sample_rate).fract();
-                self.modulator_phase = (self.modulator_phase + fm.ratio * freq / sample_rate).fract();
-                (out, out)
+                self.fm_brightness *= (-1.0 / (fm.decay.max(0.01) * sample_rate)).exp();
+                let brightness = 0.2 + 0.8 * self.fm_brightness;
+                let [left, right] = &mut self.fm;
+                if fm.stereo_detune_cents > 0.0 {
+                    // One copy each side, `stereo_detune_cents` apart around the note.
+                    let spread = (fm.stereo_detune_cents / 2.0 / 1200.0).exp2();
+                    let l = left.render(&fm, freq / spread, brightness, sample_rate);
+                    (l, right.render(&fm, freq * spread, brightness, sample_rate))
+                } else {
+                    let out = left.render(&fm, freq, brightness, sample_rate);
+                    (out, out)
+                }
             }
             Engine::Analog(a) => {
                 if std::mem::take(&mut self.scatter) && a.unison > 1 {

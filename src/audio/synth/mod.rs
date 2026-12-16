@@ -1,4 +1,5 @@
 mod analog;
+mod fm;
 pub mod presets;
 pub mod track;
 mod voice;
