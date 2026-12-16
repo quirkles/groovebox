@@ -5,7 +5,7 @@ use std::time::Instant;
 use eframe::egui::{self, Event};
 
 use super::bar_strip::bar_strip;
-use super::drum_grid::drum_grid;
+use super::drum_grid::{LABEL_W as DRUM_LABEL_W, drum_grid};
 use super::note_grid::{LABEL_W as NOTE_LABEL_W, note_grid};
 use super::snapshot::Snapshot;
 use super::tracks::{page_id, track_panel};
@@ -47,6 +47,9 @@ impl GrooveboxApp {
             }
             if let Some(page) = Snapshot::page_from_env() {
                 cc.egui_ctx.data_mut(|d| d.insert_temp(page_id(session.selected), page));
+            }
+            if let Some(bar) = Snapshot::select_bar_from_env() {
+                session.click_bar(bar, false);
             }
         }
         GrooveboxApp {
@@ -141,17 +144,26 @@ impl eframe::App for GrooveboxApp {
         egui::CentralPanel::default().show(ui, |ui| {
             let session = &mut self.session;
             let loop_ticks = session.project.loop_ticks();
+            let cols = loop_ticks / TICKS_PER_STEP;
             if session.selected == TrackId::Drums {
+                let strip = bar_strip(ui, DRUM_LABEL_W, cols, &session.selected_bars(), session.has_clipboard());
+                let selected = session.selected_keys();
                 let pattern = &session.project.track(TrackId::Drums).pattern;
-                if let Some((step, drum)) = drum_grid(ui, pattern, loop_ticks, grid_playhead) {
+                let grid = drum_grid(ui, pattern, loop_ticks, grid_playhead, &selected);
+                if let Some((bar, shift)) = strip.clicked {
+                    session.click_bar(bar, shift);
+                }
+                if let Some(keys) = grid.select {
+                    session.select_keys(keys);
+                }
+                if let Some((step, drum)) = grid.clicked {
                     session.drum_cell_clicked(step, drum);
                 }
-                session.paste_bar = None;
+                session.paste_bar = strip.hovered_bar.or(grid.hovered_bar);
             } else {
                 let track = session.selected;
                 let (root, scale) = (session.project.root, session.project.scale);
                 let octave = session.live.octave(track);
-                let cols = loop_ticks / TICKS_PER_STEP;
                 let strip = bar_strip(ui, NOTE_LABEL_W, cols, &session.selected_bars(), session.has_clipboard());
                 let selected = session.selected_keys();
                 let pattern = &session.project.track(track).pattern;

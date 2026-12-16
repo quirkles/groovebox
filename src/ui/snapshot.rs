@@ -34,6 +34,12 @@ impl Snapshot {
     }
 
     /// A project to open first, from `GROOVEBOX_SNAPSHOT_OPEN`.
+    /// GROOVEBOX_SNAPSHOT_SELECT_BAR=n (1-based): show bar n selected, as clicking its number would.
+    pub fn select_bar_from_env() -> Option<u32> {
+        let n: u32 = std::env::var("GROOVEBOX_SNAPSHOT_SELECT_BAR").ok()?.parse().ok()?;
+        n.checked_sub(1)
+    }
+
     pub fn project_from_env() -> Option<PathBuf> {
         std::env::var_os("GROOVEBOX_SNAPSHOT_OPEN").map(PathBuf::from)
     }
