@@ -158,6 +158,7 @@ impl SynthVoice {
         let shape = m.shape + m.env_shape * amp + m.lfo_shape;
         // Untouched, the sound plays exactly as it was made.
         let engine = if shape == m.shape_base { p.engine } else { p.engine.with_shape(shape.clamp(0.0, 1.0)) };
+        let env = self.filter_env.next(&p.filter_env, sample_rate);
         let (raw_l, raw_r) = match engine {
             Engine::Fm(fm) => {
                 self.fm_brightness *= (-1.0 / (fm.decay.max(0.01) * sample_rate)).exp();
@@ -179,13 +180,15 @@ impl SynthVoice {
                     a.pulse_width = (a.pulse_width + swing).clamp(0.05, 0.95);
                     self.pwm_phase = (self.pwm_phase + a.pwm.rate_hz / sample_rate).fract();
                 }
+                if a.osc2_env_semitones != 0.0 {
+                    a.osc2_semitones += a.osc2_env_semitones * env;
+                }
                 let (l, r) = self.bank.render(&a, freq, sample_rate);
                 let sub = self.sub.next(a.sub_wave, freq * 0.5, sample_rate);
                 let n = self.noise.next();
                 (l + sub * a.sub_level + n * a.noise_level, r + sub * a.sub_level + n * a.noise_level)
             }
         };
-        let env = self.filter_env.next(&p.filter_env, sample_rate);
         let moved = m.cutoff_hz * (m.env_filter_oct * amp + m.lfo_filter_oct).exp2();
         let cutoff = (moved + p.filter_env_hz * env).clamp(20.0, 18_000.0);
         let [fl, fr] = &mut self.filter;

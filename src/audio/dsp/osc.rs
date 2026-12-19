@@ -48,12 +48,38 @@ impl Osc {
     }
 
     /// Where in its cycle the oscillator is, 0..1.
+    pub fn phase(&self) -> f32 {
+        self.phase
+    }
+
+    /// Moves the oscillator to `phase` in its cycle (wrapped into 0..1).
     pub fn set_phase(&mut self, phase: f32) {
         self.phase = phase.rem_euclid(1.0);
     }
 
     pub fn reset(&mut self) {
         self.phase = 0.0;
+    }
+}
+
+/// A wave's value at `phase` (0..1) with no smoothing: where the oscillator jumps from when it
+/// is restarted mid-cycle (hard sync).
+pub fn raw_value(wave: Wave, phase: f32, pulse_width: f32) -> f32 {
+    match wave {
+        Wave::Sine => (std::f32::consts::TAU * phase).sin(),
+        Wave::Triangle => 4.0 * (phase - 0.5).abs() - 1.0,
+        Wave::Saw => 2.0 * phase - 1.0,
+        Wave::Square => {
+            if phase < 0.5 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        Wave::Pulse => {
+            let w = pulse_width.clamp(0.05, 0.95);
+            (if phase < w { 1.0 } else { -1.0 }) - (2.0 * w - 1.0)
+        }
     }
 }
 

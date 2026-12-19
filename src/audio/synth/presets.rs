@@ -91,6 +91,11 @@ pub struct Analog {
     pub pwm: Pwm,
     /// The sub-oscillator's wave: a sine, or a square as on the SH-101.
     pub sub_wave: Wave,
+    /// Hard sync: osc 2 restarts its cycle every time osc 1 finishes one.
+    pub sync: bool,
+    /// The filter envelope pushes osc 2's pitch up by up to this many semitones. With sync on,
+    /// that's the classic sync sweep.
+    pub osc2_env_semitones: f32,
 }
 
 /// A pulse wave's width moving on its own: ±`depth` around its setting, `rate_hz` times a second.
@@ -119,6 +124,8 @@ const FM_AMOUNT_TOP: f32 = 10.0;
 /// The narrowest and widest pulse the Shape knob reaches.
 const PULSE_NARROW: f32 = 0.05;
 const PULSE_WIDE: f32 = 0.95;
+/// How far above osc 1 the Shape knob can take a synced osc 2, in semitones.
+pub(crate) const SYNC_TOP_SEMITONES: f32 = 24.0;
 /// How far Detune pushes osc 2 flat (left) or sharp (right) of a 1-copy sound's own detune, in cents.
 const DETUNE_REACH: f32 = 40.0;
 
@@ -165,6 +172,7 @@ impl Engine {
     /// balance of osc 1 and osc 2; the FM amount on FM sounds.
     pub fn shape(&self) -> f32 {
         match self {
+            Engine::Analog(a) if a.sync => a.osc2_semitones / SYNC_TOP_SEMITONES,
             Engine::Analog(a) if a.has_pulse() => (a.pulse_width - PULSE_NARROW) / (PULSE_WIDE - PULSE_NARROW),
             Engine::Analog(a) => a.osc_mix,
             Engine::Fm(f) => f.amount / FM_AMOUNT_TOP,
@@ -175,6 +183,7 @@ impl Engine {
     /// The engine with its Shape set to `shape` (0..=1), the inverse of `shape`.
     pub fn with_shape(self, shape: f32) -> Engine {
         match self {
+            Engine::Analog(a) if a.sync => Engine::Analog(Analog { osc2_semitones: SYNC_TOP_SEMITONES * shape, ..a }),
             Engine::Analog(a) if a.has_pulse() => {
                 Engine::Analog(Analog { pulse_width: PULSE_NARROW + (PULSE_WIDE - PULSE_NARROW) * shape, ..a })
             }
@@ -237,6 +246,8 @@ pub(crate) const BASE_ANALOG: Analog = Analog {
     width: 0.0,
     pwm: Pwm { rate_hz: 0.0, depth: 0.0 },
     sub_wave: Wave::Sine,
+    sync: false,
+    osc2_env_semitones: 0.0,
 };
 
 /// What every sound starts from: analog, 12 dB low-pass, no drive, no pitch drop.
@@ -838,6 +849,16 @@ mod tests {
                 Engine::Fm(f) => assert!((1..=8).contains(&f.algorithm), "{}", p.name),
             }
         }
+    }
+
+    #[test]
+    fn shape_on_a_sync_sound_moves_osc2_pitch() {
+        let e = Engine::Analog(Analog { osc1: Wave::Pulse, sync: true, osc2_semitones: 7.0, ..BASE_ANALOG });
+        assert!((e.shape() - 7.0 / SYNC_TOP_SEMITONES).abs() < 1e-6);
+        let Engine::Analog(top) = e.with_shape(1.0) else { panic!("analog") };
+        assert_eq!((top.osc2_semitones, top.pulse_width), (SYNC_TOP_SEMITONES, 0.5));
+        let Engine::Analog(back) = e.with_shape(e.shape()) else { panic!("analog") };
+        assert!((back.osc2_semitones - 7.0).abs() < 1e-4);
     }
 
     #[test]

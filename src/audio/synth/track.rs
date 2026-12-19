@@ -1337,6 +1337,47 @@ mod tests {
         assert!((a - b).abs() > 0.05, "{a} vs {b}");
     }
 
+    /// Osc 2 alone, `semitones` above osc 1, restarted by osc 1 every cycle.
+    fn sync_saws(semitones: f32) -> Analog {
+        Analog { osc2_semitones: semitones, osc_mix: 1.0, sync: true, ..BASE_ANALOG }
+    }
+
+    /// How alike `s` is to itself `lag` samples later: 1 when it repeats exactly.
+    fn self_similarity(s: &[f32], lag: usize) -> f32 {
+        let (a, b) = (&s[..s.len() - lag], &s[lag..]);
+        let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+        dot / (rms(a) * rms(b) * a.len() as f32)
+    }
+
+    #[test]
+    fn sync_locks_osc2_to_osc1s_period() {
+        // Note 48 is 130.81 Hz; osc 2 is a fifth up. Synced, the output repeats at osc 1's period.
+        let lag = (SR / 130.813).round() as usize;
+        let synced = held_mid(open(sync_saws(7.0)), &[48], 0.3);
+        let free = held_mid(open(Analog { sync: false, ..sync_saws(7.0) }), &[48], 0.3);
+        assert!(self_similarity(&synced[4_800..], lag) > 0.9);
+        assert!(self_similarity(&free[4_800..], lag) < 0.5);
+    }
+
+    #[test]
+    fn envelope_raises_osc2_pitch() {
+        // A sine on osc 2 alone, pushed up an octave by an envelope that falls to 0 within 0.3 s.
+        let sound = SynthPreset {
+            filter_env: env(0.0, 0.3, 0.0, 0.1),
+            ..open(Analog { osc2: Wave::Sine, osc_mix: 1.0, osc2_env_semitones: 12.0, ..BASE_ANALOG })
+        };
+        let s = held_mid(sound, &[60], 0.6);
+        let (early, late) = (zero_crossings(&s[..1_440]), zero_crossings(&s[24_000..25_440]));
+        assert!(early as f32 > 1.6 * late as f32, "{early} vs {late}");
+    }
+
+    #[test]
+    fn sync_stays_bounded_at_the_top_of_the_range() {
+        let top = open(Analog { osc2_env_semitones: 12.0, ..sync_saws(24.0) });
+        let s = held_mid(top, &[108], 0.5);
+        assert!(s.iter().all(|x| x.is_finite() && x.abs() <= 1.5));
+    }
+
     #[test]
     fn no_sound_has_a_dc_offset() {
         for idx in 0..library().len() {
