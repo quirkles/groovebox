@@ -382,6 +382,28 @@ const LIBRARY: &[SynthPreset] = &[
         gain: 0.221,
         ..BASE
     },
+    SynthPreset {
+        name: "101 Bass",
+        kind: Kind::Bass,
+        // After SH-101 basslines: a saw with some pulse mixed in, a square sub an octave down, and
+        // a resonant filter that blips open on every note. Shape is the pulse width.
+        engine: Engine::Analog(Analog {
+            osc2: Wave::Pulse,
+            osc_mix: 0.3,
+            sub_level: 0.7,
+            sub_wave: Wave::Square,
+            ..BASE_ANALOG
+        }),
+        filter_type: FilterType::Lp24,
+        cutoff_hz: 300.0,
+        resonance: 2.0,
+        filter_env_hz: 2_500.0,
+        filter_env: env(0.001, 0.18, 0.0, 0.1),
+        amp_env: env(0.002, 0.3, 0.8, 0.1),
+        drive: 0.2,
+        gain: 0.116,
+        ..BASE
+    },
     // Keys
     SynthPreset {
         name: "E-Piano",
@@ -463,6 +485,26 @@ const LIBRARY: &[SynthPreset] = &[
         cutoff_hz: 10_000.0,
         amp_env: env(0.002, 2.5, 0.15, 0.8),
         gain: 0.207,
+        ..BASE
+    },
+    SynthPreset {
+        name: "House Piano",
+        kind: Kind::Keys,
+        // The bright, percussive '90s house piano (as on the Korg M1): a struck FM tone with a
+        // metallic edge that dies away fast.
+        engine: Engine::Fm(Fm {
+            algorithm: 5,
+            ratios: [1.0, 1.0, 4.0],
+            levels: [1.0, 0.8, 0.6],
+            amount: 2.2,
+            decay: 0.35,
+            feedback: 0.1,
+            stereo_detune_cents: 3.0,
+            ..BASE_FM
+        }),
+        cutoff_hz: 9_000.0,
+        amp_env: env(0.001, 1.2, 0.2, 0.35),
+        gain: 0.233,
         ..BASE
     },
     // Organ
@@ -593,6 +635,46 @@ const LIBRARY: &[SynthPreset] = &[
         cutoff_hz: 8_000.0,
         amp_env: env(0.5, 1.0, 0.85, 1.8),
         gain: 0.316,
+        ..BASE
+    },
+    SynthPreset {
+        name: "PWM Strings",
+        kind: Kind::Pad,
+        // After '80s string machines and Juno strings: pulses whose width moves slowly on its own.
+        engine: Engine::Analog(Analog {
+            osc1: Wave::Pulse,
+            osc2: Wave::Pulse,
+            osc2_detune_cents: 6.0,
+            osc_mix: 0.5,
+            pulse_width: 0.4,
+            pwm: Pwm { rate_hz: 0.8, depth: 0.3 },
+            unison: 3,
+            unison_detune_cents: 12.0,
+            width: 0.8,
+            ..BASE_ANALOG
+        }),
+        cutoff_hz: 3_500.0,
+        amp_env: env(0.3, 0.5, 0.9, 0.8),
+        gain: 0.181,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Dusty Pad",
+        kind: Kind::Pad,
+        // A lo-fi pad: dark, detuned saws with a little hiss and grit.
+        engine: Engine::Analog(Analog {
+            osc2_detune_cents: 12.0,
+            osc_mix: 0.5,
+            noise_level: 0.05,
+            unison: 3,
+            unison_detune_cents: 15.0,
+            width: 0.7,
+            ..BASE_ANALOG
+        }),
+        cutoff_hz: 900.0,
+        amp_env: env(0.4, 0.6, 0.8, 1.0),
+        drive: 0.25,
+        gain: 0.337,
         ..BASE
     },
     // Lead
@@ -945,6 +1027,30 @@ const LIBRARY: &[SynthPreset] = &[
         gain: 0.55,
         ..BASE
     },
+    SynthPreset {
+        name: "Sync Stab",
+        kind: Kind::Stab,
+        // A short, tearing sync chord: osc 2 synced and swept down from high up as the stab dies.
+        engine: Engine::Analog(Analog {
+            osc2_semitones: 10.0,
+            sync: true,
+            osc2_env_semitones: 14.0,
+            osc_mix: 0.7,
+            unison: 3,
+            unison_detune_cents: 10.0,
+            width: 0.6,
+            ..BASE_ANALOG
+        }),
+        filter_type: FilterType::Lp24,
+        cutoff_hz: 1_800.0,
+        resonance: 1.0,
+        filter_env_hz: 4_000.0,
+        filter_env: env(0.001, 0.15, 0.0, 0.15),
+        amp_env: env(0.002, 0.5, 0.3, 0.2),
+        drive: 0.25,
+        gain: 0.38,
+        ..BASE
+    },
 ];
 
 /// Every synth sound, grouped by kind. Any synth track can load any of them.
@@ -979,11 +1085,12 @@ mod tests {
         assert_eq!(
             names,
             [
-                "Sub Bass", "Acid Bass", "Pluck Bass", "FM Bass", "Reese Bass", "Fat Bass", "808 Bass", "E-Piano",
-                "Tine Keys", "Lo-fi Keys", "Clav", "Bell Keys", "Organ", "House Organ", "Warm Pad", "Strings",
-                "Supersaw Pad", "Wide Pad", "Glass Pad", "Saw Lead", "Square Lead", "Soft Sine", "Acid Lead",
-                "Supersaw Lead", "PWM Lead", "Mini Lead", "Sync Lead", "Hoover Lead", "101 Lead", "G-Funk Lead",
-                "Brass Lead", "Trap Lead", "Pluck", "Music Box", "Big Bell", "Rave Stab", "Brass Stab",
+                "Sub Bass", "Acid Bass", "Pluck Bass", "FM Bass", "Reese Bass", "Fat Bass", "808 Bass", "101 Bass",
+                "E-Piano", "Tine Keys", "Lo-fi Keys", "Clav", "Bell Keys", "House Piano", "Organ", "House Organ",
+                "Warm Pad", "Strings", "Supersaw Pad", "Wide Pad", "Glass Pad", "PWM Strings", "Dusty Pad",
+                "Saw Lead", "Square Lead", "Soft Sine", "Acid Lead", "Supersaw Lead", "PWM Lead", "Mini Lead",
+                "Sync Lead", "Hoover Lead", "101 Lead", "G-Funk Lead", "Brass Lead", "Trap Lead", "Pluck",
+                "Music Box", "Big Bell", "Rave Stab", "Brass Stab", "Sync Stab",
             ]
         );
     }
@@ -1009,7 +1116,9 @@ mod tests {
         let pwm = analog("PWM Lead");
         assert!(pwm.osc1 == Wave::Pulse || pwm.osc2 == Wave::Pulse);
         assert!(fm("Glass Pad").stereo_detune_cents > 0.0);
-        for n in ["FM Bass", "E-Piano", "Tine Keys", "Bell Keys", "House Organ", "Music Box", "Big Bell", "Brass Stab"] {
+        assert!(analog("101 Bass").sub_wave == Wave::Square && analog("PWM Strings").pwm.depth > 0.0);
+        assert!(analog("Sync Stab").sync);
+        for n in ["FM Bass", "E-Piano", "Tine Keys", "Bell Keys", "House Piano", "House Organ", "Music Box", "Big Bell", "Brass Stab"] {
             fm(n);
         }
         for p in library() {

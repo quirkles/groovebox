@@ -19,6 +19,8 @@ pub(super) struct UnisonBank {
     layout_for: Option<(usize, f32, f32)>,
     /// The second half of each copy's last sync restart smoothing, added to its next sample.
     sync_carry: [f32; MAX_UNISON],
+    /// The DC blocker's last (input, output) on the left and right, for sync sounds.
+    dc: [(f32, f32); 2],
 }
 
 impl UnisonBank {
@@ -39,6 +41,7 @@ impl UnisonBank {
         self.osc1[0].reset();
         self.osc2[0].reset();
         self.sync_carry = [0.0; MAX_UNISON];
+        self.dc = [(0.0, 0.0); 2];
     }
 
     /// Gives every copy a random place in its cycle, so the copies don't start in step.
@@ -50,6 +53,23 @@ impl UnisonBank {
 
     /// One (left, right) sample of the oscillator pairs. The voice adds the sub and noise.
     pub fn render(&mut self, a: &Analog, freq: f32, sample_rate: f32) -> (f32, f32) {
+        let (l, r) = self.render_pairs(a, freq, sample_rate);
+        if !a.sync {
+            return (l, r);
+        }
+        // Cut short every cycle, a synced oscillator averages away from zero. A one-pole high-pass
+        // at about 10 Hz takes that out, as the output coupling of a hardware synth does.
+        let pole = 1.0 - std::f32::consts::TAU * 10.0 / sample_rate;
+        let mut block = |k: usize, x: f32| {
+            let (x1, y1) = self.dc[k];
+            let y = x - x1 + pole * y1;
+            self.dc[k] = (x, y);
+            y
+        };
+        (block(0, l), block(1, r))
+    }
+
+    fn render_pairs(&mut self, a: &Analog, freq: f32, sample_rate: f32) -> (f32, f32) {
         let top = 0.45 * sample_rate;
         let ratio = 2.0f32.powf((a.osc2_semitones + a.osc2_detune_cents / 100.0) / 12.0);
         let mix = a.osc_mix;
@@ -148,6 +168,17 @@ mod tests {
         let swing = s.iter().cloned().fold(f32::MIN, f32::max) - s.iter().cloned().fold(f32::MAX, f32::min);
         let step = s.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
         assert!(step < 0.85 * swing, "largest step {step} for a swing of {swing}");
+    }
+
+    #[test]
+    fn sync_leaves_no_dc_offset() {
+        // Cut short every cycle, a synced saw averages below zero. Like a hardware synth's
+        // output, the bank lets none of that through.
+        let a = Analog { osc2_semitones: 10.0, osc_mix: 1.0, sync: true, ..BASE_ANALOG };
+        let mut bank = UnisonBank::new(1);
+        let s: Vec<f32> = (0..48_000).map(|_| bank.render(&a, 261.63, 48_000.0).0).collect();
+        let mean = s[24_000..].iter().sum::<f32>() / 24_000.0;
+        assert!(mean.abs() < 0.005, "{mean}");
     }
 
     #[test]
