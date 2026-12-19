@@ -1379,6 +1379,21 @@ mod tests {
     }
 
     #[test]
+    fn punchy_leads_snap_open() {
+        // Brighter in the first 50 ms than at 400 ms: the filter snaps open, then falls back.
+        for name in ["Saw Lead", "Mini Lead", "101 Lead", "G-Funk Lead", "Trap Lead"] {
+            let idx = index_of(Lead, name);
+            assert_eq!(library()[idx].name, name, "{name} is missing");
+            let mut tr = SynthTrack::new(Lead, SR);
+            tr.set_preset(idx);
+            tr.note_on(72, 0.8);
+            let s = render(&mut tr, 0.5);
+            let snap = brightness(&s[..2_400]) / brightness(&s[19_200..21_600]);
+            assert!(snap >= 1.3, "{name} snaps by only {snap:.2}");
+        }
+    }
+
+    #[test]
     fn no_sound_has_a_dc_offset() {
         for idx in 0..library().len() {
             let (l, r) = one_note(idx);

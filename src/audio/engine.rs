@@ -562,6 +562,16 @@ mod tests {
         r.render(secs, 2)
     }
 
+    /// Like `hold`, on the Lead track playing Square Lead: a mono sound, centred.
+    fn hold_mono_lead(pitch: u8, params: TrackParams, secs: f32) -> Vec<f32> {
+        let mut r = rig();
+        let preset = crate::audio::synth::index_of(Lead, "Square Lead");
+        r.send(AudioCommand::SetPreset { track: Lead, preset });
+        r.send(AudioCommand::SetTrackParams { track: Lead, params });
+        r.send(on(Lead, pitch));
+        r.render(secs, 2)
+    }
+
     fn with_insert(kind: InsertType, knobs: [f32; 3]) -> TrackParams {
         let mut p = TrackParams { insert: kind, ..TrackParams::default() };
         p.insert_knobs[kind.index()] = knobs;
@@ -575,9 +585,9 @@ mod tests {
 
     #[test]
     fn chorus_send_adds_stereo_width() {
-        let dry = hold(Lead, 60, TrackParams::default(), 0.3);
+        let dry = hold_mono_lead(60, TrackParams::default(), 0.3);
         assert!(dry.chunks(2).all(|f| f[0] == f[1]));
-        let wide = hold(Lead, 60, TrackParams { chorus: 1.0, ..TrackParams::default() }, 0.3);
+        let wide = hold_mono_lead(60, TrackParams { chorus: 1.0, ..TrackParams::default() }, 0.3);
         assert!(wide.chunks(2).any(|f| (f[0] - f[1]).abs() > 1e-3));
     }
 
@@ -701,7 +711,7 @@ mod tests {
 
     #[test]
     fn a_stereo_insert_keeps_a_centred_mono_track_centred() {
-        let s = hold(Lead, 60, with_insert(InsertType::Phaser, [0.6, 0.8, 0.5]), 0.3);
+        let s = hold_mono_lead(60, with_insert(InsertType::Phaser, [0.6, 0.8, 0.5]), 0.3);
         assert!(s.chunks(2).all(|f| f[0] == f[1]));
     }
 }

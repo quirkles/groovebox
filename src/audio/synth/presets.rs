@@ -599,14 +599,25 @@ const LIBRARY: &[SynthPreset] = &[
     SynthPreset {
         name: "Saw Lead",
         kind: Kind::Lead,
-        engine: Engine::Analog(Analog { osc2_detune_cents: 8.0, osc_mix: 0.5, ..BASE_ANALOG }),
-        cutoff_hz: 2_500.0,
-        resonance: 1.0,
-        filter_env_hz: 2_000.0,
-        filter_env: env(0.005, 0.3, 0.3, 0.3),
-        amp_env: env(0.005, 0.2, 0.8, 0.25),
+        // Two saws, three copies, through a steep filter that snaps open on every note and falls
+        // back fast, with a little drive: the punch of a classic mono lead.
+        engine: Engine::Analog(Analog {
+            osc2_detune_cents: 7.0,
+            osc_mix: 0.5,
+            unison: 3,
+            unison_detune_cents: 10.0,
+            width: 0.4,
+            ..BASE_ANALOG
+        }),
+        filter_type: FilterType::Lp24,
+        cutoff_hz: 900.0,
+        resonance: 1.5,
+        filter_env_hz: 3_500.0,
+        filter_env: env(0.005, 0.3, 0.25, 0.2),
+        amp_env: env(0.003, 0.2, 0.8, 0.15),
+        drive: 0.3,
         glide: 0.05,
-        gain: 0.274,
+        gain: 0.181,
         ..BASE
     },
     SynthPreset {
@@ -686,6 +697,165 @@ const LIBRARY: &[SynthPreset] = &[
         amp_env: env(0.01, 0.2, 0.85, 0.25),
         glide: 0.04,
         gain: 0.145,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Mini Lead",
+        kind: Kind::Lead,
+        // After the Minimoog: a saw over a saw an octave down, a resonant ladder-style filter that
+        // snaps open, and the mixer's overdrive.
+        engine: Engine::Analog(Analog { osc2_semitones: -12.0, osc2_detune_cents: 5.0, osc_mix: 0.4, ..BASE_ANALOG }),
+        filter_type: FilterType::Lp24,
+        cutoff_hz: 700.0,
+        resonance: 2.0,
+        filter_env_hz: 3_000.0,
+        filter_env: env(0.005, 0.25, 0.1, 0.2),
+        amp_env: env(0.003, 0.2, 0.85, 0.15),
+        drive: 0.35,
+        glide: 0.06,
+        gain: 0.155,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Sync Lead",
+        kind: Kind::Lead,
+        // After the Prophet-5 sync lead: osc 2 synced to osc 1 a fifth up, swept up an octave by
+        // the envelope. Shape moves the synced pitch.
+        engine: Engine::Analog(Analog {
+            osc2_semitones: 7.0,
+            sync: true,
+            osc2_env_semitones: 12.0,
+            osc_mix: 0.7,
+            unison: 2,
+            unison_detune_cents: 6.0,
+            width: 0.3,
+            ..BASE_ANALOG
+        }),
+        filter_type: FilterType::Lp24,
+        cutoff_hz: 2_500.0,
+        resonance: 1.0,
+        filter_env_hz: 2_000.0,
+        filter_env: env(0.01, 0.5, 0.3, 0.3),
+        amp_env: env(0.005, 0.2, 0.85, 0.2),
+        drive: 0.2,
+        glide: 0.03,
+        gain: 0.167,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Hoover Lead",
+        kind: Kind::Lead,
+        // After the Alpha Juno "hoover": a swirling pulse and saw, seven wide copies, falling an
+        // octave into every note.
+        engine: Engine::Analog(Analog {
+            osc1: Wave::Pulse,
+            osc_mix: 0.4,
+            pwm: Pwm { rate_hz: 5.0, depth: 0.35 },
+            unison: 7,
+            unison_detune_cents: 18.0,
+            width: 1.0,
+            ..BASE_ANALOG
+        }),
+        filter_type: FilterType::Lp24,
+        cutoff_hz: 2_500.0,
+        resonance: 0.8,
+        filter_env_hz: 1_500.0,
+        filter_env: env(0.01, 0.2, 0.6, 0.15),
+        amp_env: env(0.005, 0.2, 1.0, 0.1),
+        drive: 0.35,
+        pitch_drop: PitchDrop { semitones: 12.0, time: 0.12 },
+        glide: 0.05,
+        gain: 0.159,
+        ..BASE
+    },
+    SynthPreset {
+        name: "101 Lead",
+        kind: Kind::Lead,
+        // After the SH-101: its one oscillator's pulse and saw mixed, a square sub an octave down,
+        // and a resonant filter that snaps open. Shape is the pulse width.
+        engine: Engine::Analog(Analog {
+            osc1: Wave::Pulse,
+            osc_mix: 0.3,
+            sub_level: 0.5,
+            sub_wave: Wave::Square,
+            ..BASE_ANALOG
+        }),
+        filter_type: FilterType::Lp24,
+        cutoff_hz: 1_000.0,
+        resonance: 2.5,
+        filter_env_hz: 3_000.0,
+        filter_env: env(0.003, 0.2, 0.05, 0.15),
+        amp_env: env(0.003, 0.15, 0.8, 0.12),
+        drive: 0.3,
+        glide: 0.03,
+        gain: 0.121,
+        ..BASE
+    },
+    SynthPreset {
+        name: "G-Funk Lead",
+        kind: Kind::Lead,
+        // The West-Coast hip-hop whistle: a saw rounded out by a sine, through a dark, very
+        // resonant filter with a quick "wow", and a long glide between notes.
+        engine: Engine::Analog(Analog { osc2: Wave::Sine, osc_mix: 0.3, ..BASE_ANALOG }),
+        filter_type: FilterType::Lp24,
+        cutoff_hz: 500.0,
+        resonance: 3.5,
+        filter_env_hz: 3_000.0,
+        filter_env: env(0.005, 0.12, 0.2, 0.1),
+        amp_env: env(0.002, 0.2, 0.9, 0.12),
+        drive: 0.4,
+        glide: 0.12,
+        gain: 0.177,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Brass Lead",
+        kind: Kind::Lead,
+        // After Prophet and Oberheim brass: saw and pulse whose filter swells open over 50 ms.
+        engine: Engine::Analog(Analog {
+            osc2: Wave::Pulse,
+            pulse_width: 0.4,
+            osc2_detune_cents: 6.0,
+            osc_mix: 0.5,
+            unison: 3,
+            unison_detune_cents: 8.0,
+            width: 0.4,
+            ..BASE_ANALOG
+        }),
+        filter_type: FilterType::Lp24,
+        cutoff_hz: 1_000.0,
+        resonance: 0.9,
+        filter_env_hz: 2_500.0,
+        filter_env: env(0.05, 0.6, 0.5, 0.4),
+        amp_env: env(0.02, 0.3, 0.85, 0.3),
+        drive: 0.15,
+        glide: 0.03,
+        gain: 0.134,
+        ..BASE
+    },
+    SynthPreset {
+        name: "Trap Lead",
+        kind: Kind::Lead,
+        // A modern trap lead: five copies of detuned saws, a dirty pluck of a filter, and a quick
+        // drop into each note.
+        engine: Engine::Analog(Analog {
+            osc2_detune_cents: 9.0,
+            osc_mix: 0.5,
+            unison: 5,
+            unison_detune_cents: 14.0,
+            width: 0.7,
+            ..BASE_ANALOG
+        }),
+        filter_type: FilterType::Lp24,
+        cutoff_hz: 600.0,
+        resonance: 1.8,
+        filter_env_hz: 4_500.0,
+        filter_env: env(0.001, 0.15, 0.0, 0.1),
+        amp_env: env(0.002, 0.25, 0.6, 0.12),
+        drive: 0.5,
+        pitch_drop: PitchDrop { semitones: 5.0, time: 0.05 },
+        glide: 0.03,
+        gain: 0.217,
         ..BASE
     },
     // Pluck & Bell
@@ -804,7 +974,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn library_holds_the_round_one_sounds_by_kind() {
+    fn library_holds_every_sound_by_kind() {
         let names: Vec<_> = library().iter().map(|p| p.name).collect();
         assert_eq!(
             names,
@@ -812,7 +982,8 @@ mod tests {
                 "Sub Bass", "Acid Bass", "Pluck Bass", "FM Bass", "Reese Bass", "Fat Bass", "808 Bass", "E-Piano",
                 "Tine Keys", "Lo-fi Keys", "Clav", "Bell Keys", "Organ", "House Organ", "Warm Pad", "Strings",
                 "Supersaw Pad", "Wide Pad", "Glass Pad", "Saw Lead", "Square Lead", "Soft Sine", "Acid Lead",
-                "Supersaw Lead", "PWM Lead", "Pluck", "Music Box", "Big Bell", "Rave Stab", "Brass Stab",
+                "Supersaw Lead", "PWM Lead", "Mini Lead", "Sync Lead", "Hoover Lead", "101 Lead", "G-Funk Lead",
+                "Brass Lead", "Trap Lead", "Pluck", "Music Box", "Big Bell", "Rave Stab", "Brass Stab",
             ]
         );
     }
