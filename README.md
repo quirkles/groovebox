@@ -43,7 +43,7 @@ makes playing feel broken. The app shows a warning when the delay is over 40 ms.
    track, each key plays a whole chord while **Chord mode** is ticked.
 4. Fix things in the grid: click to add notes, right-click to delete them, drag to move them.
 
-Each track has a sound picker (30 sounds, or 7 drum kits) and pages of knobs: Sound, Env, LFO,
+Each track has a sound picker (42 sounds, or 10 drum kits) and pages of knobs: Sound, Env, LFO,
 Insert and Sends. Hover over a knob to see what it does.
 
 ## Keys
