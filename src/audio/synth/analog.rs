@@ -7,6 +7,8 @@ use super::presets::Analog;
 use crate::audio::dsp::osc::{Noise, Osc, raw_value};
 
 pub(super) const MAX_UNISON: usize = 7;
+/// Below this, sync sounds are filtered out (their DC blocker's corner).
+const SYNC_DC_HZ: f32 = 10.0;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct UnisonBank {
@@ -59,7 +61,7 @@ impl UnisonBank {
         }
         // Cut short every cycle, a synced oscillator averages away from zero. A one-pole high-pass
         // at about 10 Hz takes that out, as the output coupling of a hardware synth does.
-        let pole = 1.0 - std::f32::consts::TAU * 10.0 / sample_rate;
+        let pole = 1.0 - std::f32::consts::TAU * SYNC_DC_HZ / sample_rate;
         let mut block = |k: usize, x: f32| {
             let (x1, y1) = self.dc[k];
             let y = x - x1 + pole * y1;
@@ -103,6 +105,7 @@ impl UnisonBank {
     /// osc 2 restarts whenever osc 1 finishes a cycle.
     fn pair(&mut self, k: usize, a: &Analog, f1: f32, f2: f32, sample_rate: f32) -> (f32, f32) {
         let x = self.osc1[k].next_with_width(a.osc1, f1, a.pulse_width, sample_rate);
+        let t2 = self.osc2[k].phase();
         let mut y = self.osc2[k].next_with_width(a.osc2, f2, a.pulse_width, sample_rate);
         if a.sync {
             y += std::mem::take(&mut self.sync_carry[k]);
@@ -112,17 +115,31 @@ impl UnisonBank {
                 // Osc 1 wrapped during this sample; `after` is the share of it since then.
                 let after = p1 / dt1;
                 let dt2 = (f2 / sample_rate).clamp(0.0, 0.5);
-                let reached = (self.osc2[k].phase() - after * dt2).rem_euclid(1.0);
+                // Where osc 2 had got to when osc 1 restarted it, counting past the end of its cycle.
+                let at_sync = t2 + (1.0 - after) * dt2;
+                let reached = at_sync.rem_euclid(1.0);
                 self.osc2[k].set_phase(after * dt2);
                 // The jump osc 2 makes at the restart, smoothed as the saw's own edge is
                 // (PolyBLEP): part on this sample, before the jump, the rest on the next. Just
-                // past the start of its cycle, osc 2 already smooths the jump it makes when it
-                // wraps by itself, so the next sample only needs the difference.
+                // past the start of its cycle, osc 2 will smooth the next sample for a wrap of its
+                // own; the restart takes that wrap's place.
                 let start = raw_value(a.osc2, 0.0, a.pulse_width);
                 let jump = 0.5 * (start - raw_value(a.osc2, reached, a.pulse_width));
                 let own = 0.5 * (start - raw_value(a.osc2, 1.0 - f32::EPSILON, a.pulse_width));
                 y += jump * after * after;
-                self.sync_carry[k] = (jump - own) * (2.0 * after - after * after - 1.0);
+                let mut carry = -(jump - own) * (1.0 - after) * (1.0 - after);
+                if at_sync >= 1.0 {
+                    // Osc 2 finished a cycle of its own just before the restart, `since` samples
+                    // before the next one: that edge's second half is still due.
+                    let since = after + (at_sync - 1.0) / dt2;
+                    carry -= own * (1.0 - since) * (1.0 - since);
+                } else if t2 > 1.0 - dt2 {
+                    // Osc 2 smoothed this sample for a wrap it was about to make, but the restart
+                    // came first.
+                    let early = 1.0 - (1.0 - t2) / dt2;
+                    y -= own * early * early;
+                }
+                self.sync_carry[k] = carry;
             }
         }
         (x, y)
@@ -168,6 +185,35 @@ mod tests {
         let swing = s.iter().cloned().fold(f32::MIN, f32::max) - s.iter().cloned().fold(f32::MAX, f32::min);
         let step = s.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
         assert!(step < 0.85 * swing, "largest step {step} for a swing of {swing}");
+    }
+
+    #[test]
+    fn sync_at_a_whole_number_ratio_changes_nothing() {
+        // Osc 2 at the same pitch, an octave or two octaves up, in step with osc 1, finishes its
+        // own cycles exactly where osc 1 restarts it: synced, it must sound as it does free,
+        // with no smoothing doubled up or cancelled where the two edges meet. Compared over the
+        // first 10 ms, before rounding in the free oscillator's phase pulls the two apart.
+        let mut off = vec![];
+        for semitones in [0.0, 12.0, 24.0] {
+            for freq in [523.25, 2_093.0] {
+                let free = Analog { osc2_semitones: semitones, osc_mix: 1.0, width: 0.0, ..BASE_ANALOG };
+                let synced = Analog { sync: true, ..free };
+                let (mut a, mut b) = (UnisonBank::new(1), UnisonBank::new(1));
+                let pole = 1.0 - std::f32::consts::TAU * SYNC_DC_HZ / 48_000.0;
+                let (mut x1, mut y1) = (0.0f32, 0.0f32);
+                let mut worst = 0.0f32;
+                for _ in 0..480 {
+                    let x = a.render(&free, freq, 48_000.0).0;
+                    let y = x - x1 + pole * y1;
+                    (x1, y1) = (x, y);
+                    worst = worst.max((b.render(&synced, freq, 48_000.0).0 - y).abs());
+                }
+                if worst >= 1e-3 {
+                    off.push(format!("{semitones} st at {freq} Hz: off by {worst}"));
+                }
+            }
+        }
+        assert!(off.is_empty(), "{off:?}");
     }
 
     #[test]
