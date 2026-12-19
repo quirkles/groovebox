@@ -139,6 +139,16 @@ mod tests {
     }
 
     #[test]
+    fn the_last_drum_kit_survives_a_save() {
+        let (_dir, path) = temp();
+        let mut p = Project::default();
+        let last = crate::audio::drums::kits().len() - 1;
+        p.track_mut(TrackId::Drums).preset = last;
+        save(&p, &path).unwrap();
+        assert_eq!(load(&path).unwrap().track_mut(TrackId::Drums).preset, last);
+    }
+
+    #[test]
     fn corrupt_file_is_an_error() {
         let (_dir, path) = temp();
         std::fs::write(&path, "not json").unwrap();
@@ -167,7 +177,7 @@ mod tests {
         v["tempo_bpm"] = 999.0.into();
         v["tracks"][0]["preset"] = 42.into();
         v["tracks"][0].as_object_mut().unwrap().remove("sound");
-        v["tracks"][3]["preset"] = 9.into();
+        v["tracks"][3]["preset"] = KIT_COUNT.into();
         v["tracks"][1]["params"]["engine"] = serde_json::json!([-2.0, 0.3, 7.0]);
         v["tracks"][1]["params"]["env_shape"] = 5.0.into();
         v["tracks"][1]["params"]["lfo_shape"] = (-1.0).into();

@@ -6,7 +6,7 @@ use super::presets::{Engine, SynthPreset};
 use crate::audio::dsp::drive::drive;
 use crate::audio::dsp::env::{Adsr, AdsrParams};
 use crate::audio::dsp::filter::VoiceFilter;
-use crate::audio::dsp::osc::{Noise, Osc, Wave};
+use crate::audio::dsp::osc::{Noise, Osc};
 use crate::audio::params::midi_to_hz;
 
 /// What every voice of a track reads this sample: the track's envelope and knobs, and the LFO's value.
@@ -47,6 +47,8 @@ pub(super) struct SynthVoice {
     target_freq: f32,
     /// How much of the sound's pitch drop is still to fall: 1 at note start, settling to 0.
     drop: f32,
+    /// Where the pulse-width swing is in its cycle, 0..1.
+    pwm_phase: f32,
     /// The note started from silence: on its first sample the oscillators start over (see `render`).
     from_silence: bool,
     pub pitch: u8,
@@ -71,6 +73,7 @@ impl SynthVoice {
             freq: 440.0,
             target_freq: 440.0,
             drop: 0.0,
+            pwm_phase: 0.0,
             from_silence: false,
             pitch: 69,
             velocity: 0.0,
@@ -84,6 +87,9 @@ impl SynthVoice {
         let freq = midi_to_hz(pitch as f32);
         self.from_silence = self.amp.is_idle();
         self.drop = 1.0;
+        // Each note starts its pulse-width swing somewhere new, so a chord shimmers instead of
+        // moving in step. Not drawn from `noise`, which would change the noise of other sounds.
+        self.pwm_phase = (age as f32 * 0.618_034).fract();
         if !slide || self.amp.is_idle() {
             self.freq = freq;
         }
@@ -152,6 +158,7 @@ impl SynthVoice {
         let shape = m.shape + m.env_shape * amp + m.lfo_shape;
         // Untouched, the sound plays exactly as it was made.
         let engine = if shape == m.shape_base { p.engine } else { p.engine.with_shape(shape.clamp(0.0, 1.0)) };
+        let env = self.filter_env.next(&p.filter_env, sample_rate);
         let (raw_l, raw_r) = match engine {
             Engine::Fm(fm) => {
                 self.fm_brightness *= (-1.0 / (fm.decay.max(0.01) * sample_rate)).exp();
@@ -167,14 +174,21 @@ impl SynthVoice {
                     (out, out)
                 }
             }
-            Engine::Analog(a) => {
+            Engine::Analog(mut a) => {
+                if a.pwm.depth > 0.0 {
+                    let swing = a.pwm.depth * (std::f32::consts::TAU * self.pwm_phase).sin();
+                    a.pulse_width = (a.pulse_width + swing).clamp(0.05, 0.95);
+                    self.pwm_phase = (self.pwm_phase + a.pwm.rate_hz / sample_rate).fract();
+                }
+                if a.osc2_env_semitones != 0.0 {
+                    a.osc2_semitones += a.osc2_env_semitones * env;
+                }
                 let (l, r) = self.bank.render(&a, freq, sample_rate);
-                let sub = self.sub.next(Wave::Sine, freq * 0.5, sample_rate);
+                let sub = self.sub.next(a.sub_wave, freq * 0.5, sample_rate);
                 let n = self.noise.next();
                 (l + sub * a.sub_level + n * a.noise_level, r + sub * a.sub_level + n * a.noise_level)
             }
         };
-        let env = self.filter_env.next(&p.filter_env, sample_rate);
         let moved = m.cutoff_hz * (m.env_filter_oct * amp + m.lfo_filter_oct).exp2();
         let cutoff = (moved + p.filter_env_hz * env).clamp(20.0, 18_000.0);
         let [fl, fr] = &mut self.filter;

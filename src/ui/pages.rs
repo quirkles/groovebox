@@ -140,7 +140,11 @@ pub fn knob_rows(page: Page, track: TrackId) -> &'static [&'static [KnobSpec]] {
 pub fn engine_labels(kind: EngineKind) -> [(&'static str, &'static str); 3] {
     match kind {
         EngineKind::Analog => [
-            ("Shape", "The tone's shape: pulse width on pulse sounds, otherwise the blend of the two oscillators."),
+            (
+                "Shape",
+                "The tone's shape: pulse width on pulse sounds, the synced oscillator's pitch on sync \
+                 sounds, otherwise the blend of the two oscillators.",
+            ),
             (
                 "Detune",
                 "How far apart the oscillators are tuned. Right: thicker and more chorused. On a sound \
@@ -269,6 +273,7 @@ mod tests {
     fn engine_labels_follow_the_engine() {
         let names = |k| engine_labels(k).map(|(l, _)| l);
         assert_eq!(names(EngineKind::Analog), ["Shape", "Detune", "Width"]);
+        assert!(engine_labels(EngineKind::Analog)[0].1.contains("sync"));
         assert_eq!(names(EngineKind::Fm), ["Shape", "Ratio", "Feedback"]);
         assert!(engine_labels(EngineKind::Analog).iter().chain(&engine_labels(EngineKind::Fm)).all(|(_, h)| !h.is_empty()));
     }

@@ -277,7 +277,7 @@ fn oldest(voices: &[SynthVoice], pred: impl Fn(&SynthVoice) -> bool) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::presets::{Analog, BASE, BASE_ANALOG, BASE_FM, Engine, Fm, Kind, PitchDrop, env};
+    use super::super::presets::{Analog, BASE, BASE_ANALOG, BASE_FM, Engine, Fm, Kind, PitchDrop, Pwm, env};
     use crate::audio::dsp::osc::Wave;
     use crate::audio::test_util::{brightness, fingerprint, laptop_speaker_db, zero_crossings};
     use crate::project::{LfoSync, LfoTrigger, LfoWave, TrackParams};
@@ -1273,6 +1273,123 @@ mod tests {
             let mid: Vec<f32> = l.iter().zip(r).map(|(a, b)| 0.5 * (a + b)).collect();
             let side: Vec<f32> = l.iter().zip(r).map(|(a, b)| 0.5 * (a - b)).collect();
             assert!(rms(&side) > 0.15 * rms(&mid), "{} is too narrow", p.name);
+        }
+    }
+
+    /// Share of samples above zero in each 50 ms window.
+    fn duty_per_window(s: &[f32]) -> Vec<f32> {
+        s.chunks_exact(2_400).map(|w| w.iter().filter(|x| **x > 0.0).count() as f32 / w.len() as f32).collect()
+    }
+
+    /// A plain analog sound with the filter wide open, so the oscillators are heard as they are.
+    fn open(a: Analog) -> SynthPreset {
+        SynthPreset { engine: Engine::Analog(a), cutoff_hz: 18_000.0, filter_env_hz: 0.0, ..BASE }
+    }
+
+    #[test]
+    fn square_sub_adds_a_square_an_octave_down() {
+        let sine_sub = open(Analog { osc1: Wave::Sine, sub_level: 1.0, ..BASE_ANALOG });
+        let square_sub = open(Analog { osc1: Wave::Sine, sub_level: 1.0, sub_wave: Wave::Square, ..BASE_ANALOG });
+        let (sine, square) = (held_mid(sine_sub, &[48], 0.5), held_mid(square_sub, &[48], 0.5));
+        assert!(brightness(&square) > 1.5 * brightness(&sine), "{} vs {}", brightness(&square), brightness(&sine));
+    }
+
+    fn pulse_with_pwm(depth: f32) -> SynthPreset {
+        open(Analog { osc1: Wave::Pulse, pwm: Pwm { rate_hz: 2.0, depth }, ..BASE_ANALOG })
+    }
+
+    #[test]
+    fn pwm_moves_the_pulse_width_over_time() {
+        let spread = |s: Vec<f32>| {
+            let d = duty_per_window(&s[2_400..]);
+            d.iter().cloned().fold(0.0, f32::max) - d.iter().cloned().fold(1.0, f32::min)
+        };
+        assert!(spread(held_mid(pulse_with_pwm(0.3), &[60], 1.0)) > 0.3);
+        assert!(spread(held_mid(pulse_with_pwm(0.0), &[60], 1.0)) < 0.05);
+    }
+
+    #[test]
+    fn pwm_at_the_edges_stays_bounded_and_centred() {
+        let edge = open(Analog {
+            osc1: Wave::Pulse,
+            pulse_width: 0.9,
+            pwm: Pwm { rate_hz: 6.0, depth: 0.45 },
+            ..BASE_ANALOG
+        });
+        let s = held_mid(edge, &[60], 1.0);
+        assert!(s.iter().all(|x| x.is_finite() && x.abs() <= 1.5));
+        let mean = s.iter().sum::<f32>() / s.len() as f32;
+        assert!(mean.abs() < 0.01, "{mean}");
+    }
+
+    #[test]
+    fn pwm_starts_each_note_somewhere_new() {
+        let mut tr = SynthTrack::new(Chords, SR);
+        tr.set_sound(pulse_with_pwm(0.3));
+        let mut first_duty = || {
+            tr.note_on(60, 0.8);
+            let s = render(&mut tr, 0.2);
+            tr.all_off();
+            render(&mut tr, 1.0);
+            duty_per_window(&s)[0]
+        };
+        let (a, b) = (first_duty(), first_duty());
+        assert!((a - b).abs() > 0.05, "{a} vs {b}");
+    }
+
+    /// Osc 2 alone, `semitones` above osc 1, restarted by osc 1 every cycle.
+    fn sync_saws(semitones: f32) -> Analog {
+        Analog { osc2_semitones: semitones, osc_mix: 1.0, sync: true, ..BASE_ANALOG }
+    }
+
+    /// How alike `s` is to itself `lag` samples later: 1 when it repeats exactly.
+    fn self_similarity(s: &[f32], lag: usize) -> f32 {
+        let (a, b) = (&s[..s.len() - lag], &s[lag..]);
+        let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+        dot / (rms(a) * rms(b) * a.len() as f32)
+    }
+
+    #[test]
+    fn sync_locks_osc2_to_osc1s_period() {
+        // Note 48 is 130.81 Hz; osc 2 is a fifth up. Synced, the output repeats at osc 1's period.
+        let lag = (SR / 130.813).round() as usize;
+        let synced = held_mid(open(sync_saws(7.0)), &[48], 0.3);
+        let free = held_mid(open(Analog { sync: false, ..sync_saws(7.0) }), &[48], 0.3);
+        assert!(self_similarity(&synced[4_800..], lag) > 0.9);
+        assert!(self_similarity(&free[4_800..], lag) < 0.5);
+    }
+
+    #[test]
+    fn envelope_raises_osc2_pitch() {
+        // A sine on osc 2 alone, pushed up an octave by an envelope that falls to 0 within 0.3 s.
+        let sound = SynthPreset {
+            filter_env: env(0.0, 0.3, 0.0, 0.1),
+            ..open(Analog { osc2: Wave::Sine, osc_mix: 1.0, osc2_env_semitones: 12.0, ..BASE_ANALOG })
+        };
+        let s = held_mid(sound, &[60], 0.6);
+        let (early, late) = (zero_crossings(&s[..1_440]), zero_crossings(&s[24_000..25_440]));
+        assert!(early as f32 > 1.6 * late as f32, "{early} vs {late}");
+    }
+
+    #[test]
+    fn sync_stays_bounded_at_the_top_of_the_range() {
+        let top = open(Analog { osc2_env_semitones: 12.0, ..sync_saws(24.0) });
+        let s = held_mid(top, &[108], 0.5);
+        assert!(s.iter().all(|x| x.is_finite() && x.abs() <= 1.5));
+    }
+
+    #[test]
+    fn punchy_leads_snap_open() {
+        // Brighter in the first 50 ms than at 400 ms: the filter snaps open, then falls back.
+        for name in ["Saw Lead", "Mini Lead", "101 Lead", "G-Funk Lead", "Trap Lead"] {
+            let idx = index_of(Lead, name);
+            assert_eq!(library()[idx].name, name, "{name} is missing");
+            let mut tr = SynthTrack::new(Lead, SR);
+            tr.set_preset(idx);
+            tr.note_on(72, 0.8);
+            let s = render(&mut tr, 0.5);
+            let snap = brightness(&s[..2_400]) / brightness(&s[19_200..21_600]);
+            assert!(snap >= 1.3, "{name} snaps by only {snap:.2}");
         }
     }
 

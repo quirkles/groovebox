@@ -66,7 +66,7 @@ const fn s(tune_hz: f32, decay: f32, tone: f32, noise: f32, drive: f32) -> DrumS
     DrumSound { tune_hz, decay, tone, noise, drive }
 }
 
-const KITS: [DrumKit; 7] = [
+const KITS: [DrumKit; 10] = [
     DrumKit {
         name: "808",
         sounds: [
@@ -169,6 +169,51 @@ const KITS: [DrumKit; 7] = [
         ],
         crush: 0.0,
     },
+    DrumKit {
+        name: "606",
+        // After the TR-606: the 808's little sibling, thin and ticking, with bright hats.
+        sounds: [
+            s(55.0, 0.35, 1.2, 0.3, 0.3),
+            s(190.0, 0.15, 0.35, 0.6, 0.0),
+            s(1_100.0, 0.2, 0.0, 0.0, 0.0),
+            s(9_000.0, 0.09, 0.0, 0.0, 0.0),
+            s(9_500.0, 0.3, 0.0, 0.0, 0.0),
+            s(100.0, 0.25, 1.0, 0.0, 0.3),
+            s(160.0, 0.2, 0.6, 0.0, 0.0),
+            s(800.0, 0.15, 0.0, 0.0, 0.0),
+        ],
+        crush: 0.0,
+    },
+    DrumKit {
+        name: "CR-78",
+        // After the CompuRhythm CR-78: soft, round and a little vintage-polite.
+        sounds: [
+            s(60.0, 0.25, 0.4, 0.1, 0.0),
+            s(220.0, 0.12, 0.6, 0.3, 0.0),
+            s(1_000.0, 0.15, 0.0, 0.0, 0.0),
+            s(10_000.0, 0.1, 0.0, 0.0, 0.0),
+            s(10_000.0, 0.35, 0.0, 0.0, 0.0),
+            s(110.0, 0.3, 0.9, 0.0, 0.3),
+            s(170.0, 0.25, 0.5, 0.0, 0.0),
+            s(700.0, 0.12, 0.0, 0.0, 0.0),
+        ],
+        crush: 0.0,
+    },
+    DrumKit {
+        name: "Boom Bap",
+        // '90s hip-hop off a sampler like the SP-1200: thick, dusty and gritty.
+        sounds: [
+            s(52.0, 0.35, 0.8, 0.25, 0.5),
+            s(200.0, 0.2, 0.25, 0.8, 0.3),
+            s(1_000.0, 0.2, 0.0, 0.0, 0.2),
+            s(7_000.0, 0.1, 0.0, 0.0, 0.0),
+            s(7_500.0, 0.3, 0.0, 0.0, 0.0),
+            s(95.0, 0.3, 0.9, 0.0, 0.4),
+            s(150.0, 0.25, 0.6, 0.0, 0.2),
+            s(650.0, 0.15, 0.0, 0.0, 0.0),
+        ],
+        crush: 0.45,
+    },
 ];
 
 pub fn kits() -> &'static [DrumKit] {
@@ -181,10 +226,10 @@ mod tests {
     use crate::project::KIT_COUNT;
 
     #[test]
-    fn kit_names() {
+    fn kits_end_with_the_classic_machines() {
         assert_eq!(
             kits().iter().map(|k| k.name).collect::<Vec<_>>(),
-            ["808", "Tight", "Lo-fi", "909", "House", "Trap", "Techno"]
+            ["808", "Tight", "Lo-fi", "909", "House", "Trap", "Techno", "606", "CR-78", "Boom Bap"]
         );
         assert_eq!(kits().len(), KIT_COUNT);
     }
