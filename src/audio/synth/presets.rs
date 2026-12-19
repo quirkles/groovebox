@@ -87,6 +87,17 @@ pub struct Analog {
     pub unison_detune_cents: f32,
     /// 0..=1: 0 puts every copy in the centre.
     pub width: f32,
+    /// The pulse width swinging back and forth by itself, as on a Juno's strings.
+    pub pwm: Pwm,
+    /// The sub-oscillator's wave: a sine, or a square as on the SH-101.
+    pub sub_wave: Wave,
+}
+
+/// A pulse wave's width moving on its own: ±`depth` around its setting, `rate_hz` times a second.
+#[derive(Clone, Copy, Debug)]
+pub struct Pwm {
+    pub rate_hz: f32,
+    pub depth: f32,
 }
 
 /// How a sound makes its raw tone, before the filter.
@@ -224,6 +235,8 @@ pub(crate) const BASE_ANALOG: Analog = Analog {
     unison: 1,
     unison_detune_cents: 0.0,
     width: 0.0,
+    pwm: Pwm { rate_hz: 0.0, depth: 0.0 },
+    sub_wave: Wave::Sine,
 };
 
 /// What every sound starts from: analog, 12 dB low-pass, no drive, no pitch drop.
